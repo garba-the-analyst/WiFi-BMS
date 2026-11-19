@@ -10,6 +10,12 @@
 //! Both are behind traits so the agent's logic is tested without a router.
 //! The real implementations here must be confirmed on actual hardware.
 
+use std::ffi::OsString;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use async_trait::async_trait;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -47,10 +53,47 @@ pub struct RadClient {
     pub secret: String,
 }
 
+/// `radclient` normally accepts its shared secret as a positional argument,
+/// which exposes it through the process list.  Give it a short-lived, mode-600
+/// file through `-S` instead.  systemd's `PrivateTmp` also isolates this file
+/// from other services when the real agent runs.
+struct SecretFile {
+    path: PathBuf,
+}
+
+impl SecretFile {
+    fn new(secret: &str) -> Result<Self, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!("wifi-bms-radclient-secret-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("cannot create radclient secret file: {e}"))?;
+        if let Err(e) = writeln!(file, "{secret}") {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("cannot write radclient secret file: {e}"));
+        }
+        Ok(Self { path })
+    }
+}
+
+impl Drop for SecretFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 impl RadClient {
+    fn command_args(&self, packet: &str, secret_path: &Path) -> Vec<OsString> {
+        vec!["-t".into(), "3".into(), "-r".into(), "2".into(), "-S".into(), secret_path.as_os_str().to_owned(), self.addr.clone().into(), packet.into()]
+    }
+
     async fn run(&self, packet: &str, input: String) -> Result<(), String> {
+        let secret_file = SecretFile::new(&self.secret)?;
         let mut child = Command::new(&self.bin)
-            .args(["-t", "3", "-r", "2", &self.addr, packet, &self.secret])
+            .args(self.command_args(packet, &secret_file.path))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -182,5 +225,22 @@ mod tests {
         let r = RadClient { bin: "/nonexistent/radclient".into(), addr: "127.0.0.1:3799".into(), secret: "x".into() };
         let err = r.disconnect(&sess()).await.unwrap_err();
         assert!(err.contains("cannot start"));
+    }
+
+    #[test]
+    fn radclient_secret_uses_a_protected_file_not_the_command_line() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let secret = "never-put-this-in-argv";
+        let r = RadClient { bin: "radclient".into(), addr: "127.0.0.1:3799".into(), secret: secret.into() };
+        let file = SecretFile::new(secret).unwrap();
+        let path = file.path.clone();
+        let args = r.command_args("disconnect", &path);
+        assert!(args.iter().any(|a| a == "-S"));
+        assert!(args.iter().any(|a| a == path.as_os_str()));
+        assert!(!args.iter().any(|a| a == secret));
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        drop(file);
+        assert!(!path.exists(), "the temporary secret file must be removed after radclient exits");
     }
 }
