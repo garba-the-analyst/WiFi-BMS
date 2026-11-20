@@ -25,6 +25,10 @@ use tokio::process::Command;
 pub struct SessionRef {
     pub acct_session_id: String,
     pub username: String,
+    /// The address the hotspot gave the customer. RouterOS identifies a live
+    /// session by user name plus this address: without it a Disconnect-Request
+    /// or CoA is refused with "Radius disconnect with no ip provided".
+    pub framed_ip: Option<String>,
 }
 
 #[async_trait]
@@ -41,6 +45,10 @@ pub trait RouterControl: Send + Sync {
 pub fn radclient_input(s: &SessionRef, extra: &[(&str, String)]) -> String {
     let clean = |v: &str| v.chars().filter(|c| !matches!(c, '"' | '\\' | '\n' | '\r')).collect::<String>();
     let mut out = format!("Acct-Session-Id = \"{}\"\nUser-Name = \"{}\"\n", clean(&s.acct_session_id), clean(&s.username));
+    // Only a literal IP address is written: anything else is not a session address.
+    if let Some(ip) = s.framed_ip.as_deref().filter(|v| v.parse::<std::net::IpAddr>().is_ok()) {
+        out.push_str(&format!("Framed-IP-Address = \"{ip}\"\n"));
+    }
     for (k, v) in extra {
         out.push_str(&format!("{k} = \"{}\"\n", clean(v)));
     }
@@ -193,7 +201,7 @@ mod tests {
     use super::*;
 
     fn sess() -> SessionRef {
-        SessionRef { acct_session_id: "81000001".into(), username: "tkabc".into() }
+        SessionRef { acct_session_id: "81000001".into(), username: "tkabc".into(), framed_ip: None }
     }
 
     #[test]
@@ -202,9 +210,22 @@ mod tests {
         assert_eq!(t, "Acct-Session-Id = \"81000001\"\nUser-Name = \"tkabc\"\nMikrotik-Rate-Limit = \"250k/500k\"\nSession-Timeout = \"3600\"\n");
     }
 
+    /// RouterOS refuses CoA and Disconnect-Request for a hotspot session unless
+    /// the packet names the customer's address ("Radius disconnect with no ip provided").
+    #[test]
+    fn a_known_session_address_is_sent_so_the_router_can_match_the_session() {
+        let s = SessionRef { acct_session_id: "80000007".into(), username: "tk3abj9hft".into(), framed_ip: Some("10.10.0.50".into()) };
+        let t = radclient_input(&s, &[]);
+        assert!(t.contains("Framed-IP-Address = \"10.10.0.50\"\n"), "{t:?}");
+        assert_eq!(t.lines().count(), 3);
+        // A malformed address is dropped rather than sent as a literal.
+        let s = SessionRef { framed_ip: Some("10.10.0.50\"\nUser-Name = \"x".into()), ..sess() };
+        assert!(!radclient_input(&s, &[]).contains("Framed-IP-Address"));
+    }
+
     #[test]
     fn hostile_values_cannot_inject_extra_attributes() {
-        let s = SessionRef { acct_session_id: "1\"\nSession-Timeout = \"9999999".into(), username: "u\\".into() };
+        let s = SessionRef { acct_session_id: "1\"\nSession-Timeout = \"9999999".into(), username: "u\\".into(), framed_ip: None };
         let t = radclient_input(&s, &[]);
         assert_eq!(t.lines().count(), 2, "a newline in a value must not start a new attribute: {t:?}");
         assert!(!t.contains("\\"));

@@ -189,7 +189,7 @@ impl Agent {
     }
 
     async fn apply(&self, req: &AccountingReq, reply: &AccountingReply) {
-        let session = SessionRef { acct_session_id: req.acct_session_id.clone(), username: req.username.clone() };
+        let session = SessionRef { acct_session_id: req.acct_session_id.clone(), username: req.username.clone(), framed_ip: req.ip.clone() };
         if req.status == "stop" {
             self.sessions.lock().expect("sessions lock").remove(&req.username);
             return;
@@ -314,14 +314,14 @@ mod tests {
 
     #[derive(Default)]
     struct FakeRouter {
-        disconnects: Mutex<Vec<String>>,
+        disconnects: Mutex<Vec<(String, Option<String>)>>,
         coas: Mutex<Vec<(Option<String>, Option<u64>)>>,
     }
 
     #[async_trait]
     impl RouterControl for FakeRouter {
         async fn disconnect(&self, s: &SessionRef) -> Result<(), String> {
-            self.disconnects.lock().unwrap().push(s.username.clone());
+            self.disconnects.lock().unwrap().push((s.username.clone(), s.framed_ip.clone()));
             Ok(())
         }
         async fn set_limits(&self, _: &SessionRef, rate: Option<&str>, t: Option<u64>) -> Result<(), String> {
@@ -404,7 +404,24 @@ mod tests {
             session_timeout_secs: None,
         }));
         a.accounting(acct("interim", 300)).await;
-        assert_eq!(*r.disconnects.lock().unwrap(), vec!["tkabc".to_string()]);
+        assert_eq!(*r.disconnects.lock().unwrap(), vec![("tkabc".to_string(), None)]);
+    }
+
+    /// The router cannot match a hotspot session without its address, so the
+    /// address reported by accounting must reach the disconnect command.
+    #[tokio::test]
+    async fn a_disconnect_carries_the_address_the_router_gave_the_customer() {
+        let (a, c, r) = agent("disc-ip", Arc::new(NoHints));
+        c.replies.lock().unwrap().push_back(Ok(AccountingReply {
+            action: "disconnect".into(),
+            reason: Some("revoked".into()),
+            rate_limit: None,
+            session_timeout_secs: None,
+        }));
+        let mut req = acct("interim", 60);
+        req.ip = Some("10.10.0.50".into());
+        a.accounting(req).await;
+        assert_eq!(*r.disconnects.lock().unwrap(), vec![("tkabc".to_string(), Some("10.10.0.50".to_string()))]);
     }
 
     #[tokio::test]
