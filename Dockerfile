@@ -1,5 +1,5 @@
 # Central API image. Build: docker build -t wifi-bms-api .
-FROM rust:1.88-bookworm AS build
+FROM rust:1.89-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY entitlement entitlement
