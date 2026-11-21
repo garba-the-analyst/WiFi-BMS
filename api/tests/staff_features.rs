@@ -1122,3 +1122,58 @@ async fn every_site_has_its_own_identity_plans_prices_and_device_labels() {
     let (_, l, _) = w.call("GET", "/devices?q=mosque", Some(&rep), None).await;
     assert_eq!(l["devices"].as_array().unwrap().len(), 1, "devices can be found by their label");
 }
+
+#[tokio::test]
+async fn staff_can_switch_between_sites_and_see_each_ones_devices_and_traffic() {
+    let Some(w) = world().await else { return };
+    let sys = w.staff("sys@x.test", "system_admin").await;
+    let (_, v, _) = w.call("POST", "/sites", Some(&sys), Some(json!({ "slug": "workspace", "name": "Workspace" }))).await;
+    let work: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    // one device and one site-bound agent token per site
+    for (site, key) in [(w.site_id, "dev-a"), (work, "dev-b")] {
+        sqlx::query("INSERT INTO net_devices (tenant_id, site_id, dev_key, name, kind) VALUES ($1, $2, $3, $3, 'ap')")
+            .bind(w.tenant)
+            .bind(site)
+            .bind(key)
+            .execute(&w.admin)
+            .await
+            .unwrap();
+    }
+    let (_, all, _) = w.call("GET", "/devices", Some(&sys), None).await;
+    assert_eq!(all["devices"].as_array().unwrap().len(), 2);
+    let (_, one, _) = w.call("GET", "/devices?site=workspace", Some(&sys), None).await;
+    assert_eq!((one["devices"].as_array().unwrap().len(), one["devices"][0]["name"].as_str()), (1, Some("dev-b")));
+    assert_eq!(w.call("GET", "/devices?site=nowhere", Some(&sys), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(w.call("GET", "/overview?site=workspace", Some(&sys), None).await.0, StatusCode::OK);
+    assert_eq!(w.call("GET", "/orders?site=site-1", Some(&sys), None).await.0, StatusCode::OK);
+    assert_eq!(w.call("GET", "/analytics/traffic?site=site-1", Some(&sys), None).await.0, StatusCode::OK);
+
+    // Each site's agent reports flows with its own token; they land on that site only.
+    for (site, name, src) in [(w.site_id, "t1", "10.10.10.5"), (work, "t2", "10.10.10.9")] {
+        let token = "nt_".to_string() + &Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+        sqlx::query("INSERT INTO node_tokens (tenant_id, site_id, name, token_hash) VALUES ($1, $2, $3, $4)")
+            .bind(w.tenant)
+            .bind(site)
+            .bind(name)
+            .bind(platform_api::auth::sha256_hex(&token))
+            .execute(&w.admin)
+            .await
+            .unwrap();
+        let flows = json!({ "flows": [
+            { "src_ip": src, "src_mac": "AA:BB:CC:00:11:22", "dst_ip": "142.250.1.1", "dst_port": 443, "proto": "TCP", "bytes": 5000, "packets": 10 },
+            { "src_ip": "not-an-ip", "dst_ip": "1.1.1.1", "bytes": 1 }
+        ] });
+        let (s, v, _) = w.req("POST", "/v1/node/flows", Some(&token), Some(flows)).await;
+        assert_eq!((s, v["stored"].as_i64()), (StatusCode::OK, Some(1)), "{v}");
+    }
+    let (s, t, _) = w.call("GET", "/traffic?site=site-1&range=24h", Some(&sys), None).await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    assert_eq!((t["totals"]["flows"].as_i64(), t["totals"]["bytes"].as_i64()), (Some(1), Some(5000)));
+    assert_eq!(t["top_talkers"][0]["src_ip"], "10.10.10.5");
+    assert_eq!(t["recent"][0]["site"], "Site 1");
+    let (_, both, _) = w.call("GET", "/traffic", Some(&sys), None).await;
+    assert_eq!(both["totals"]["flows"], 2);
+    assert_eq!(w.call("GET", "/traffic?range=1y", Some(&sys), None).await.0, StatusCode::BAD_REQUEST);
+    // no token, no report
+    assert_eq!(w.req("POST", "/v1/node/flows", None, Some(json!({ "flows": [] }))).await.0, StatusCode::UNAUTHORIZED);
+}

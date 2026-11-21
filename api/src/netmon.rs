@@ -368,6 +368,7 @@ pub async fn sweep(pool: &PgPool, tenant: Uuid) -> Result<()> {
     .await?;
     sqlx::query("DELETE FROM net_device_samples WHERE ts < now() - make_interval(days => $1)").bind(SAMPLE_DAYS).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM net_devices WHERE reported_at < now() - interval '30 days'").execute(&mut *tx).await?;
+    crate::traffic::prune(&mut tx).await?;
     tx.commit().await?;
     for r in gone {
         let (name, kind, site): (String, String, String) = (r.try_get("name")?, r.try_get("kind")?, r.try_get("site")?);
@@ -397,13 +398,14 @@ const EFFECTIVE_STATUS: &str = "CASE WHEN d.reported_at < now() - interval '3 mi
 const EFFECTIVE_REASONS: &str =
     "CASE WHEN d.reported_at < now() - interval '3 minutes' THEN to_jsonb(ARRAY['Nothing has been reported about this device for over 3 minutes. Check the site agent and the device.']) ELSE d.reasons END";
 
-pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&str>, kind: Option<&str>, q: Option<&str>) -> Result<Value> {
+pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&str>, kind: Option<&str>, q: Option<&str>, site: Option<&str>) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Devices).await?;
     if status.is_some_and(|s| !["online", "degraded", "offline"].contains(&s)) || kind.is_some_and(|k| !KINDS.contains(&k)) {
         return Err(AppError::BadRequest("unknown status or kind".into()));
     }
     let pat = format!("%{}%", q.unwrap_or("").trim().replace(['%', '_'], ""));
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
+    let so = crate::admin::site_clause(&mut tx, site, "d.site_id").await?;
     let devices: Value = sqlx::query_scalar(&format!(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'kind_order' ORDER BY t.site, t.kind_order, t.name), '[]'::jsonb) FROM (
            SELECT d.id, s.name AS site, s.slug AS site_slug, d.name, d.kind, CASE d.kind WHEN 'controller' THEN 0 WHEN 'router' THEN 1 WHEN 'cpe' THEN 2 WHEN 'ap' THEN 3 WHEN 'switch' THEN 4 ELSE 5 END AS kind_order,
@@ -411,7 +413,7 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
                   d.uptime_s, d.cpu_pct, d.mem_pct, d.signal_dbm, d.noise_dbm, d.link_quality_pct, d.tx_mbps, d.rx_mbps, d.channel, d.util_pct, d.latency_ms, d.loss_pct,
                   d.clients_count, d.last_seen_at, d.reported_at, d.label, d.location, d.notes
              FROM net_devices d JOIN sites s ON s.id = d.site_id
-            WHERE ($1::text IS NULL OR {EFFECTIVE_STATUS} = $1) AND ($2::text IS NULL OR d.kind = $2)
+            WHERE ($1::text IS NULL OR {EFFECTIVE_STATUS} = $1) AND ($2::text IS NULL OR d.kind = $2){so}
               AND (d.name ILIKE $3 OR COALESCE(d.label, '') ILIKE $3 OR COALESCE(d.ip, '') ILIKE $3 OR COALESCE(d.mac, '') ILIKE $3 OR COALESCE(d.model, '') ILIKE $3)) t"
     ))
     .bind(status)

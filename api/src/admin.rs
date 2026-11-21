@@ -231,24 +231,37 @@ fn range_of(q: Option<&str>) -> Result<(&'static str, &'static str)> {
     })
 }
 
+/// `AND <col> = '<site id>'` for the site named by its short name, or nothing for "all sites".
+/// The id is a UUID read from the database, so it is safe to put straight into the SQL text.
+pub(crate) async fn site_clause(conn: &mut PgConnection, site: Option<&str>, col: &str) -> Result<String> {
+    match site.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+        None => Ok(String::new()),
+        Some(slug) => {
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM sites WHERE slug = $1").bind(slug).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
+            Ok(format!(" AND {col} = '{id}'"))
+        }
+    }
+}
+
 async fn json_of(conn: &mut PgConnection, sql: &str) -> Result<Value> {
     Ok(sqlx::query_scalar::<_, Value>(&format!("SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM ({sql}) t")).fetch_one(conn).await?)
 }
 
-pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<&str>) -> Result<Value> {
+pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<&str>, site: Option<&str>) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Dashboard).await?;
     let (interval, _) = range_of(range)?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
+    let so = site_clause(&mut tx, site, "site_id").await?;
     let v: Value = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object(
-           'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'), 0),
-           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with = 'paystack' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'), 0),
-           'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'),
-           'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'),
-           'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'),
+           'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
+           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with = 'paystack' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
+           'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}),
+           'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'{so}),
+           'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'{so}),
            'new_members',     (SELECT count(*) FROM accounts WHERE created_at > now() - interval '{interval}'),
-           'bytes_in',        COALESCE((SELECT sum(bytes_in) FROM sessions WHERE started_at > now() - interval '{interval}'), 0),
-           'bytes_out',       COALESCE((SELECT sum(bytes_out) FROM sessions WHERE started_at > now() - interval '{interval}'), 0),
+           'bytes_in',        COALESCE((SELECT sum(bytes_in) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
+           'bytes_out',       COALESCE((SELECT sum(bytes_out) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
            'tether_flags',    (SELECT count(*) FROM tethering_flags WHERE ts > now() - interval '{interval}'),
            'wallet_float_kobo', COALESCE((SELECT sum(amount_kobo) FROM wallet_ledger), 0)
          )"
@@ -259,41 +272,44 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
     Ok(v)
 }
 
-pub async fn analytics(st: &AppState, tenant: &str, h: &HeaderMap, what: &str, range: Option<&str>) -> Result<Value> {
+pub async fn analytics(st: &AppState, tenant: &str, h: &HeaderMap, what: &str, range: Option<&str>, site: Option<&str>) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Dashboard).await?;
     let (interval, bucket) = range_of(range)?;
     let tz = "Africa/Lagos";
+    let mut tx = tenant_tx(&st.pool, a.tenant).await?;
+    let so = site_clause(&mut tx, site, "site_id").await?;
+    let ss = site_clause(&mut tx, site, "s.site_id").await?;
+    let so_o = site_clause(&mut tx, site, "o.site_id").await?;
     let sql = match what {
         "revenue" => format!(
             "SELECT date_trunc('{bucket}', paid_at AT TIME ZONE '{tz}') AS bucket,
                     sum(amount_kobo) FILTER (WHERE purpose = 'plan') AS plan_sales_kobo,
                     sum(amount_kobo) FILTER (WHERE purpose = 'topup') AS topups_kobo,
                     count(*) FILTER (WHERE purpose = 'plan') AS plans_sold
-               FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'
+               FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}
               GROUP BY 1 ORDER BY 1"
         ),
         "traffic" => format!(
             "SELECT date_trunc('{bucket}', started_at AT TIME ZONE '{tz}') AS bucket,
                     sum(bytes_in)::bigint AS bytes_in, sum(bytes_out)::bigint AS bytes_out,
                     sum(active_seconds)::bigint AS active_seconds, count(*) AS sessions
-               FROM sessions WHERE started_at > now() - interval '{interval}'
+               FROM sessions WHERE started_at > now() - interval '{interval}'{so}
               GROUP BY 1 ORDER BY 1"
         ),
         "devices" => format!(
             "SELECT COALESCE(d.os_family, 'Unknown') AS os, COALESCE(d.device_class, 'unknown') AS class, count(DISTINCT d.id) AS devices
                FROM sessions s JOIN devices d ON d.id = s.device_id
-              WHERE s.started_at > now() - interval '{interval}'
+              WHERE s.started_at > now() - interval '{interval}'{ss}
               GROUP BY 1, 2 ORDER BY 3 DESC"
         ),
         "plans" => format!(
             "SELECT p.name, count(*) AS sold, sum(o.amount_kobo) AS revenue_kobo
                FROM orders o JOIN plans p ON p.id = o.plan_id
-              WHERE o.purpose = 'plan' AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}'
+              WHERE o.purpose = 'plan' AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}'{so_o}
               GROUP BY 1 ORDER BY 3 DESC"
         ),
         _ => return Err(AppError::NotFound),
     };
-    let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let v = json_of(&mut tx, &sql).await?;
     tx.commit().await?;
     Ok(v)

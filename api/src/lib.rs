@@ -43,6 +43,7 @@ pub mod staff;
 pub mod tenants;
 pub mod tether;
 pub mod totp;
+pub mod traffic;
 pub mod vouchers;
 
 use std::sync::Arc;

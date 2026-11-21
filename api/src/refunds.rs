@@ -93,6 +93,7 @@ pub async fn request_status(st: &AppState, tenant_slug: &str, reference: &str) -
 }
 
 /// Admin: orders, newest first, to find what to refund.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_orders(
     st: &AppState,
     tenant: &str,
@@ -101,6 +102,7 @@ pub async fn list_orders(
     status: Option<&str>,
     limit: Option<i64>,
     offset: Option<i64>,
+    site: Option<&str>,
 ) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Orders).await?;
     if let Some(s) = status {
@@ -110,15 +112,16 @@ pub async fn list_orders(
     }
     let pat = format!("%{}%", q.unwrap_or("").trim().replace(['%', '_'], ""));
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let v: Value = sqlx::query_scalar(
+    let so = crate::admin::site_clause(&mut tx, site, "o.site_id").await?;
+    let v: Value = sqlx::query_scalar(&format!(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
-           SELECT o.id, o.reference, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
+           SELECT o.id, o.reference, s.name AS site, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
                   COALESCE(p.name, 'Wallet top-up') AS plan,
                   (SELECT r.status FROM refunds r WHERE r.order_id = o.id ORDER BY r.created_at DESC LIMIT 1) AS refund_status
-             FROM orders o LEFT JOIN plans p ON p.id = o.plan_id
-            WHERE ($1::text IS NULL OR o.status::text = $1) AND (o.reference ILIKE $2 OR COALESCE(o.phone, '') ILIKE $2)
+             FROM orders o LEFT JOIN plans p ON p.id = o.plan_id LEFT JOIN sites s ON s.id = o.site_id
+            WHERE ($1::text IS NULL OR o.status::text = $1) AND (o.reference ILIKE $2 OR COALESCE(o.phone, '') ILIKE $2){so}
             ORDER BY o.created_at DESC LIMIT $3 OFFSET $4) t",
-    )
+    ))
     .bind(status)
     .bind(pat)
     .bind(limit.unwrap_or(50).clamp(1, 200))
