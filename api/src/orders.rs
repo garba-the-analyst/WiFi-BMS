@@ -10,7 +10,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use crate::codes::new_order_reference;
-use crate::db::{audit, load_plan, tenant_id_by_slug, tenant_tx};
+use crate::db::{audit, load_plan_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
 use crate::paystack::InitializeRequest;
 use crate::AppState;
@@ -72,7 +72,7 @@ pub async fn create_order(state: &AppState, tenant_slug: &str, req: CreateOrder)
         .ok_or(AppError::NotFound)?
         .try_get("id")?;
 
-    let plan = load_plan(&mut tx, req.plan_id).await?;
+    let plan = load_plan_for_site(&mut tx, req.plan_id, site_id).await?;
     let is_active: bool = sqlx::query("SELECT is_active FROM plans WHERE id = $1").bind(req.plan_id).fetch_one(&mut *tx).await?.try_get("is_active")?;
     if !is_active {
         return Err(AppError::NotFound);

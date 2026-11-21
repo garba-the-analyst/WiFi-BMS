@@ -37,6 +37,7 @@ pub mod paystack;
 pub mod radius;
 pub mod refunds;
 pub mod secrets;
+pub mod sites;
 pub mod sms;
 pub mod staff;
 pub mod tenants;

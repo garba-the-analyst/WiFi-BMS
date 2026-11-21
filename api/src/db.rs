@@ -135,3 +135,45 @@ pub async fn list_active_plans(conn: &mut PgConnection) -> Result<Vec<PlanRow>> 
     let rows = sqlx::query(&format!("{PLAN_SELECT} WHERE p.is_active ORDER BY p.price_kobo, p.name")).fetch_all(conn).await?;
     rows.iter().map(plan_from).collect()
 }
+
+/// Plans a customer may buy at one site, cheapest first, with that site's own prices.
+/// A plan with no `plan_sites` rows is sold everywhere; a plan with rows is sold only at those sites.
+pub async fn list_plans_for_site(conn: &mut PgConnection, site_id: Uuid) -> Result<Vec<PlanRow>> {
+    let mut plans = list_active_plans(conn).await?;
+    let scoped: std::collections::HashSet<Uuid> =
+        sqlx::query_scalar::<_, Uuid>("SELECT DISTINCT plan_id FROM plan_sites").fetch_all(&mut *conn).await?.into_iter().collect();
+    let mine: std::collections::HashMap<Uuid, Option<i64>> =
+        sqlx::query_as::<_, (Uuid, Option<i64>)>("SELECT plan_id, price_kobo FROM plan_sites WHERE site_id = $1")
+            .bind(site_id)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
+    plans.retain(|p| !scoped.contains(&p.id) || mine.contains_key(&p.id));
+    for p in &mut plans {
+        if let Some(Some(price)) = mine.get(&p.id) {
+            p.price_kobo = *price;
+        }
+    }
+    plans.sort_by(|a, b| a.price_kobo.cmp(&b.price_kobo).then_with(|| a.name.cmp(&b.name)));
+    Ok(plans)
+}
+
+/// Load a plan as sold at one site: NotFound if that site does not sell it, and the site's price if it has one.
+pub async fn load_plan_for_site(conn: &mut PgConnection, plan_id: Uuid, site_id: Uuid) -> Result<PlanRow> {
+    let mut plan = load_plan(conn, plan_id).await?;
+    let scoped: i64 = sqlx::query_scalar("SELECT count(*) FROM plan_sites WHERE plan_id = $1").bind(plan_id).fetch_one(&mut *conn).await?;
+    if scoped > 0 {
+        let row: Option<Option<i64>> = sqlx::query_scalar("SELECT price_kobo FROM plan_sites WHERE plan_id = $1 AND site_id = $2")
+            .bind(plan_id)
+            .bind(site_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+        match row {
+            None => return Err(AppError::NotFound),
+            Some(Some(price)) => plan.price_kobo = price,
+            Some(None) => {}
+        }
+    }
+    Ok(plan)
+}

@@ -91,6 +91,8 @@ pub enum Perm {
     ErrorsResolve,
     Complaints,
     Devices,
+    /// Create and edit sites, and label their hardware.
+    SitesWrite,
 }
 
 impl Perm {
@@ -113,6 +115,7 @@ impl Perm {
         (Perm::ErrorsResolve, "errors_resolve"),
         (Perm::Complaints, "complaints"),
         (Perm::Devices, "devices"),
+        (Perm::SitesWrite, "sites_write"),
     ];
 }
 
@@ -123,7 +126,7 @@ pub fn allows(role: Role, perm: Perm) -> bool {
     match perm {
         SelfService | Customers | PlansRead | ManualSale | ErrorsView | Complaints | Devices => true,
         Dashboard | PlansWrite | Orders | RefundDecide | SpecialVoucher | ErrorsResolve => !matches!(role, CustomerRep),
-        RefundExecute | Users | Activity | Brand | Secrets => matches!(role, SystemAdmin | Ceo),
+        RefundExecute | Users | Activity | Brand | Secrets | SitesWrite => matches!(role, SystemAdmin | Ceo),
         NodeTokens => matches!(role, SystemAdmin),
     }
 }
@@ -373,7 +376,8 @@ pub async fn list_plans(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Va
     let v = json_of(
         &mut tx,
         "SELECT p.id, p.name, p.kind::text AS kind, p.price_kobo, p.active_seconds, p.data_bytes, p.valid_seconds, p.activate_on_first_use,
-            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id
+            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id,
+            (SELECT COALESCE(jsonb_agg(jsonb_build_object('site_id', x.site_id, 'price_kobo', x.price_kobo)), '[]'::jsonb) FROM plan_sites x WHERE x.plan_id = p.id) AS sites
         FROM plans p JOIN speed_profiles s ON s.id = p.speed_profile_id WHERE NOT p.is_special ORDER BY p.price_kobo, p.name",
     )
     .await?;

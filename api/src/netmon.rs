@@ -409,10 +409,10 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
            SELECT d.id, s.name AS site, s.slug AS site_slug, d.name, d.kind, CASE d.kind WHEN 'controller' THEN 0 WHEN 'router' THEN 1 WHEN 'cpe' THEN 2 WHEN 'ap' THEN 3 WHEN 'switch' THEN 4 ELSE 5 END AS kind_order,
                   d.model, d.mac, d.ip, d.firmware, d.peer, {EFFECTIVE_STATUS} AS status, {EFFECTIVE_REASONS} AS reasons,
                   d.uptime_s, d.cpu_pct, d.mem_pct, d.signal_dbm, d.noise_dbm, d.link_quality_pct, d.tx_mbps, d.rx_mbps, d.channel, d.util_pct, d.latency_ms, d.loss_pct,
-                  d.clients_count, d.last_seen_at, d.reported_at
+                  d.clients_count, d.last_seen_at, d.reported_at, d.label, d.location, d.notes
              FROM net_devices d JOIN sites s ON s.id = d.site_id
             WHERE ($1::text IS NULL OR {EFFECTIVE_STATUS} = $1) AND ($2::text IS NULL OR d.kind = $2)
-              AND (d.name ILIKE $3 OR COALESCE(d.ip, '') ILIKE $3 OR COALESCE(d.mac, '') ILIKE $3 OR COALESCE(d.model, '') ILIKE $3)) t"
+              AND (d.name ILIKE $3 OR COALESCE(d.label, '') ILIKE $3 OR COALESCE(d.ip, '') ILIKE $3 OR COALESCE(d.mac, '') ILIKE $3 OR COALESCE(d.model, '') ILIKE $3)) t"
     ))
     .bind(status)
     .bind(kind)
@@ -438,7 +438,7 @@ pub async fn detail(st: &AppState, tenant: &str, h: &HeaderMap, id: Uuid) -> Res
         "SELECT to_jsonb(t) FROM (
            SELECT d.id, s.name AS site, d.dev_key, d.name, d.kind, d.model, d.mac, d.ip, d.firmware, d.peer, {EFFECTIVE_STATUS} AS status, {EFFECTIVE_REASONS} AS reasons,
                   d.uptime_s, d.cpu_pct, d.mem_pct, d.signal_dbm, d.noise_dbm, d.link_quality_pct, d.tx_mbps, d.rx_mbps, d.channel, d.util_pct, d.latency_ms, d.loss_pct,
-                  d.clients_count, d.details, d.first_seen_at, d.last_seen_at, d.reported_at, d.site_id
+                  d.clients_count, d.details, d.first_seen_at, d.last_seen_at, d.reported_at, d.site_id, d.label, d.location, d.notes
              FROM net_devices d JOIN sites s ON s.id = d.site_id WHERE d.id = $1) t"
     ))
     .bind(id)

@@ -1014,3 +1014,111 @@ async fn devices_are_private_to_each_establishment_and_input_is_bounded() {
     // no token, no access
     assert_eq!(w.call("GET", "/devices", None, None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+// ---------------------------------------------------------------------------
+// Multi-site: each site has its own identity, plans, prices and hardware labels
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_site_has_its_own_identity_plans_prices_and_device_labels() {
+    let Some(w) = world().await else { return };
+    let sys = w.staff("sys@x.test", "system_admin").await;
+    let admin = w.staff("adm@x.test", "admin").await;
+    let rep = w.staff("rep@x.test", "customer_rep").await;
+
+    // Only the CEO and system admin manage sites; others may look.
+    let body = json!({ "slug": "workspace", "name": "Workspace", "description": "Co-working space", "welcome_message": "Welcome to the workspace", "support_phone": "08099990000" });
+    assert_eq!(w.call("POST", "/sites", Some(&admin), Some(body.clone())).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.call("POST", "/sites", Some(&rep), Some(body.clone())).await.0, StatusCode::FORBIDDEN);
+    let (s, v, _) = w.call("POST", "/sites", Some(&sys), Some(body.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let work: Uuid = v["id"].as_str().unwrap().parse().unwrap();
+    // short names are unique and well-formed
+    assert_eq!(w.call("POST", "/sites", Some(&sys), Some(body)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.call("POST", "/sites", Some(&sys), Some(json!({ "slug": "Bad Name", "name": "X" }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(w.call("GET", "/sites", Some(&admin), None).await.0, StatusCode::OK);
+
+    // The portal knows which site it is standing in.
+    let (s, v, _) = w.public("GET", "/sites/workspace", None).await;
+    assert_eq!((s, v["name"].as_str(), v["welcome_message"].as_str()), (StatusCode::OK, Some("Workspace"), Some("Welcome to the workspace")));
+    assert_eq!(w.public("GET", "/sites/site-1", None).await.1["name"], "Site 1");
+    assert_eq!(w.public("GET", "/sites/nowhere", None).await.0, StatusCode::NOT_FOUND);
+
+    // Until staff choose, a plan is sold everywhere at its base price.
+    let price_at = |site: &'static str| {
+        let w = &w;
+        async move {
+            let (s, v, _) = w.public("GET", &format!("/sites/{site}/plans"), None).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v.as_array().unwrap().iter().find(|p| p["id"] == json!(w.plan)).map(|p| p["price_kobo"].as_i64().unwrap())
+        }
+    };
+    assert_eq!(price_at("site-1").await, Some(20000));
+    assert_eq!(price_at("workspace").await, Some(20000));
+
+    // Sell it only at site 1, for less.
+    let sites_path = format!("/plans/{}/sites", w.plan);
+    let (s, v, _) = w.call("PUT", &sites_path, Some(&admin), Some(json!({ "sites": [{ "site_id": w.site_id, "price_kobo": 15000 }] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(price_at("site-1").await, Some(15000));
+    assert_eq!(price_at("workspace").await, None, "the workspace does not sell it");
+    // reps cannot change it, and unknown or duplicate sites are refused
+    assert_eq!(w.call("PUT", &sites_path, Some(&rep), Some(json!({ "sites": [] }))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(w.call("PUT", &sites_path, Some(&admin), Some(json!({ "sites": [{ "site_id": Uuid::new_v4() }] }))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        w.call("PUT", &sites_path, Some(&admin), Some(json!({ "sites": [{ "site_id": w.site_id }, { "site_id": w.site_id }] }))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    // The admin list says where each plan is sold.
+    let (_, plans, _) = w.call("GET", "/plans", Some(&admin), None).await;
+    assert_eq!(plans[0]["sites"][0]["price_kobo"], 15000);
+
+    // Sales enforce it: the site's own price, and refusal where the plan is not sold.
+    let sale = |site: &'static str| {
+        let (w, rep) = (&w, &rep);
+        async move { w.call("POST", "/vouchers/manual", Some(rep), Some(json!({ "plan_id": w.plan, "site": site }))).await }
+    };
+    let (s, v, _) = sale("site-1").await;
+    assert_eq!((s, v["amount_kobo"].as_i64()), (StatusCode::OK, Some(15000)), "{v}");
+    assert_eq!(sale("workspace").await.0, StatusCode::NOT_FOUND);
+    let (s, v, _) = w.public("POST", "/orders", Some(json!({ "site": "workspace", "plan_id": w.plan, "phone": "08031234567" }))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "an online order at a site that does not sell the plan: {v}");
+
+    // Sell it at both, with the workspace on the base price.
+    let both = json!({ "sites": [{ "site_id": w.site_id, "price_kobo": 15000 }, { "site_id": work }] });
+    assert_eq!(w.call("PUT", &sites_path, Some(&admin), Some(both)).await.0, StatusCode::OK);
+    assert_eq!((price_at("site-1").await, price_at("workspace").await), (Some(15000), Some(20000)));
+    // An empty list means every site again.
+    assert_eq!(w.call("PUT", &sites_path, Some(&admin), Some(json!({ "sites": [] }))).await.0, StatusCode::OK);
+    assert_eq!((price_at("site-1").await, price_at("workspace").await), (Some(20000), Some(20000)));
+
+    // Edit a site remotely: rename and take it out of service. Its short name stays.
+    let (s, v, _) =
+        w.call("PUT", &format!("/sites/{work}"), Some(&sys), Some(json!({ "name": "Co-working", "status": "maintenance", "slug": "ignored" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(w.public("GET", "/sites/workspace", None).await.0, StatusCode::NOT_FOUND, "a site under maintenance is not offered to customers");
+    let (_, list, _) = w.call("GET", "/sites", Some(&sys), None).await;
+    let row = list.as_array().unwrap().iter().find(|x| x["id"] == json!(work)).unwrap();
+    assert_eq!((row["name"].as_str(), row["slug"].as_str(), row["status"].as_str()), (Some("Co-working"), Some("workspace"), Some("maintenance")));
+    assert_eq!(
+        w.call("PUT", &format!("/sites/{work}"), Some(&sys), Some(json!({ "name": "Co-working", "status": "closed" }))).await.0,
+        StatusCode::BAD_REQUEST
+    );
+
+    // Label hardware: staff's own name and location survive the agent's reports.
+    let dev: Uuid =
+        sqlx::query_scalar("INSERT INTO net_devices (tenant_id, site_id, dev_key, name, kind) VALUES ($1, $2, 'AA:BB', 'cpe-1', 'cpe') RETURNING id")
+            .bind(w.tenant)
+            .bind(w.site_id)
+            .fetch_one(&w.admin)
+            .await
+            .unwrap();
+    let ident = format!("/devices/{dev}/identity");
+    assert_eq!(w.call("PUT", &ident, Some(&rep), Some(json!({ "label": "x" }))).await.0, StatusCode::FORBIDDEN);
+    let (s, v, _) = w.call("PUT", &ident, Some(&sys), Some(json!({ "label": "Mosque-side CPE", "location": "Pole 3", "notes": "re-aimed in Nov" }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, d, _) = w.call("GET", &format!("/devices/{dev}"), Some(&rep), None).await;
+    assert_eq!((d["device"]["label"].as_str(), d["device"]["location"].as_str()), (Some("Mosque-side CPE"), Some("Pole 3")));
+    let (_, l, _) = w.call("GET", "/devices?q=mosque", Some(&rep), None).await;
+    assert_eq!(l["devices"].as_array().unwrap().len(), 1, "devices can be found by their label");
+}

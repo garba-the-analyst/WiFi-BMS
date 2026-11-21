@@ -17,7 +17,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::admin;
-use crate::db::{audit, list_active_plans, tenant_id_by_slug, tenant_tx};
+use crate::db::{audit, list_plans_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
 use crate::fulfil::{fulfil_payment, Fulfilment};
 use crate::member;
@@ -31,7 +31,12 @@ use crate::{complaints, errapi, staff, tenants, vouchers};
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/t/:tenant/sites/:site", get(site_info))
         .route("/v1/t/:tenant/sites/:site/plans", get(plans))
+        .route("/v1/t/:tenant/admin/sites", get(a_sites).post(a_site_create))
+        .route("/v1/t/:tenant/admin/sites/:id", axum::routing::put(a_site_update))
+        .route("/v1/t/:tenant/admin/plans/:id/sites", axum::routing::put(a_plan_sites))
+        .route("/v1/t/:tenant/admin/devices/:id/identity", axum::routing::put(a_device_identity))
         .route("/v1/t/:tenant/orders", post(new_order))
         .route("/v1/t/:tenant/orders/:reference", get(get_order))
         .route("/v1/t/:tenant/webhooks/paystack", post(paystack_webhook))
@@ -130,8 +135,12 @@ async fn plans(State(st): State<AppState>, Path((tenant, site)): Path<(String, S
     let tenant_id = tenant_id_by_slug(&st.pool, &tenant).await?;
     let mut tx = tenant_tx(&st.pool, tenant_id).await?;
     // The site must exist and be active, so a typo gives 404 rather than an empty shop.
-    sqlx::query("SELECT 1 AS ok FROM sites WHERE slug = $1 AND status = 'active'").bind(&site).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
-    let rows = list_active_plans(&mut tx).await?;
+    let site_id: Uuid = sqlx::query_scalar("SELECT id FROM sites WHERE slug = $1 AND status = 'active'")
+        .bind(&site)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let rows = list_plans_for_site(&mut tx, site_id).await?;
     tx.commit().await?;
     Ok(Json(
         rows.into_iter()
@@ -464,4 +473,23 @@ async fn a_devices(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Qu
 }
 async fn a_device(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap) -> J {
     Ok(Json(crate::netmon::detail(&st, &t, &h, id).await?))
+}
+
+async fn site_info(State(st): State<AppState>, Path((t, site)): Path<(String, String)>) -> J {
+    Ok(Json(crate::sites::public_info(&st, &t, &site).await?))
+}
+async fn a_sites(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap) -> J {
+    Ok(Json(crate::sites::list(&st, &t, &h).await?))
+}
+async fn a_site_create(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<crate::sites::SiteIn>) -> J {
+    Ok(Json(crate::sites::create(&st, &t, &h, b).await?))
+}
+async fn a_site_update(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<crate::sites::SiteIn>) -> J {
+    Ok(Json(crate::sites::update(&st, &t, &h, id, b).await?))
+}
+async fn a_plan_sites(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<crate::sites::PlanSitesIn>) -> J {
+    Ok(Json(crate::sites::set_plan_sites(&st, &t, &h, id, b).await?))
+}
+async fn a_device_identity(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<crate::sites::DeviceIdentityIn>) -> J {
+    Ok(Json(crate::sites::set_device_identity(&st, &t, &h, id, b).await?))
 }

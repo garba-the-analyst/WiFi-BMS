@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::auth::{bearer, check_password_policy, ct_eq, dummy_verify, hash_password, new_token, sha256_hex, verify_password};
 use crate::codes::{new_order_reference, normalise_code};
-use crate::db::{audit, load_plan, tenant_id_by_slug, tenant_tx};
+use crate::db::{audit, load_plan_for_site, tenant_id_by_slug, tenant_tx};
 use crate::entitlements_db::{grant, load_for_update, now_secs, save, Subject};
 use crate::error::{AppError, Result};
 use crate::orders::{normalise_phone, payer_email};
@@ -474,7 +474,7 @@ pub async fn buy_with_wallet(st: &AppState, tenant_slug: &str, headers: &HeaderM
     if active != Some(true) {
         return Err(AppError::NotFound);
     }
-    let plan = load_plan(&mut tx, req.plan_id).await?;
+    let plan = load_plan_for_site(&mut tx, req.plan_id, site_id).await?;
     if plan.price_kobo <= 0 {
         return Err(AppError::BadRequest("this plan cannot be bought from the wallet".into()));
     }
