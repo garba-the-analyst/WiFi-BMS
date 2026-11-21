@@ -18,7 +18,7 @@
 </template>
 <script setup>
 import { ref, watch, onMounted } from 'vue'
-import { admin } from '../../api'
+import { admin, currentSite } from '../../api'
 import { naira, day, duration } from '../../format'
 import Chart from '../../components/Chart.vue'
 import Notice from '../../components/Notice.vue'
@@ -35,5 +35,5 @@ async function load() {
     plans.value = p; devices.value = d
   } catch (e) { error.value = e.message }
 }
-watch(range, load); onMounted(load)
+watch(range, load); watch(currentSite, load); onMounted(load)
 </script>

@@ -33,7 +33,7 @@
 </template>
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
-import { admin } from '../../api'
+import { admin, currentSite } from '../../api'
 import { naira, when } from '../../format'
 import Notice from '../../components/Notice.vue'
 
@@ -65,5 +65,5 @@ async function decline(id) {
 }
 let t
 watch([q, status], () => { clearTimeout(t); t = setTimeout(load, 300) })
-watch(tab, load); onMounted(load)
+watch(tab, load); watch(currentSite, load); onMounted(load)
 </script>

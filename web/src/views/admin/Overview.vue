@@ -21,7 +21,7 @@
 </template>
 <script setup>
 import { ref, watch, onMounted, onUnmounted } from 'vue'
-import { admin } from '../../api'
+import { admin, currentSite } from '../../api'
 import { naira, bytes, day } from '../../format'
 import Chart from '../../components/Chart.vue'
 import Notice from '../../components/Notice.vue'
@@ -39,7 +39,7 @@ async function load() {
   } catch (e) { error.value = e.message }
 }
 let timer
-watch(range, load)
+watch(range, load); watch(currentSite, load)
 onMounted(() => { load(); timer = setInterval(load, 30000) }) // refreshes itself; "online now" stays current
 onUnmounted(() => clearInterval(timer))
 </script>

@@ -38,9 +38,9 @@ pub async fn public_info(st: &AppState, tenant_slug: &str, site: &str) -> Result
     v.ok_or(AppError::NotFound)
 }
 
-/// Every site with its details and how it is doing. Anyone who can see the dashboard may look.
+/// Every site with its details and how it is doing. Every staff role may look (it feeds the site switcher).
 pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Value> {
-    let a = authenticate(st, tenant, h, Perm::Dashboard).await?;
+    let a = authenticate(st, tenant, h, Perm::Devices).await?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let v: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.name), '[]'::jsonb) FROM (

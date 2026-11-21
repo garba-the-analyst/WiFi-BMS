@@ -22,7 +22,7 @@ and designed so another operator can be onboarded as a new *tenant*.
 | UI designs | `ui/` | Portal and admin boards (design source, not yet wired to the API). |
 | Web app | `web/` | Vue 3 single-page app: customer portal at `/`, staff back office at `/admin`. Caddy serves it and proxies `/v1/*`. |
 | Deployment | `Dockerfile`, `docker-compose.yml`, `deploy/` | API + DB + Caddy; site-agent unit, FreeRADIUS and RouterOS configs. |
-| Docs | `docs/` | `api.md`, `deployment.md`, `site-setup.md`, `security-model.md` |
+| Docs | `docs/` | `api.md`, `deployment.md`, `site-setup.md`, `multi-site.md`, `security-model.md` |
 
 ## How a customer's session works
 

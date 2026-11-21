@@ -6,6 +6,8 @@
     </header>
 
     <h1>Get online</h1>
+    <p v-if="site?.name" class="small" style="margin:2px 0 0"><strong>{{ site.name }}</strong><span v-if="site.description" class="muted"> · {{ site.description }}</span></p>
+    <p v-if="site?.welcome_message" class="notice" style="margin:10px 0 0">{{ site.welcome_message }}</p>
     <p class="muted" style="margin:6px 0 16px">Pick a plan. Time only counts while you are actually using the internet.</p>
 
     <router-link to="/connect" class="card row between" style="color:inherit;text-decoration:none;margin-bottom:16px">
@@ -43,7 +45,7 @@
       <button class="btn block" :disabled="paying">{{ paying ? 'Opening checkout…' : 'Pay ' + naira(picked.price_kobo) }}</button>
       <p class="muted small" style="margin:0;text-align:center">Secure payment by Paystack. Card, bank transfer or USSD.</p>
     </form>
-    <p class="muted small" style="margin-top:20px;text-align:center">Something wrong? <router-link to="/help">Report a problem</router-link></p>
+    <p class="muted small" style="margin-top:20px;text-align:center">Something wrong? <router-link to="/help">Report a problem</router-link><span v-if="site?.support_phone"> · Call {{ site.support_phone }}</span></p>
   </div>
 </template>
 
@@ -55,6 +57,7 @@ import { naira, duration, bytes, speed, plausiblePhone } from '../format'
 import Notice from '../components/Notice.vue'
 
 const cfg = config()
+const site = ref(null)
 const plans = ref([]), picked = ref(null), loading = ref(true), error = ref('')
 const phone = ref(''), email = ref(''), paying = ref(false), payError = ref('')
 
@@ -69,7 +72,9 @@ function describe(p) {
 }
 
 onMounted(async () => {
-  try { plans.value = await portal.plans(hotspot()?.site || cfg.site) } catch (e) { error.value = e.message } finally { loading.value = false }
+  const slug = hotspot()?.site || cfg.site
+  portal.site(slug).then((s) => { site.value = s }).catch(() => { /* the plans below report a bad site */ })
+  try { plans.value = await portal.plans(slug) } catch (e) { error.value = e.message } finally { loading.value = false }
 })
 
 async function pay() {

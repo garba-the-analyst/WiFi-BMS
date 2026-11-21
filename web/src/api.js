@@ -1,5 +1,7 @@
 // The one place the app talks to the server. Everything is under /v1 on the same host.
 
+import { ref } from 'vue'
+
 let cfg = { tenant: '', site: '', brand: 'Wi-Fi', hotspotHosts: [] }
 export const config = () => cfg
 export async function loadConfig() {
@@ -22,6 +24,12 @@ export async function loadConfig() {
   document.title = cfg.brand
   return cfg
 }
+
+// Which site the staff member is looking at: '' means all sites. Remembered in this browser only.
+const readSite = () => { try { return localStorage.getItem('bms_admin_site') || '' } catch { return '' } }
+export const currentSite = ref(readSite())
+export const setCurrentSite = (slug) => { currentSite.value = slug || ''; try { localStorage.setItem('bms_admin_site', currentSite.value) } catch { /* private mode */ } }
+const inSite = (o) => ({ ...(o || {}), site: currentSite.value || undefined })
 
 export class ApiError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code }
@@ -66,6 +74,7 @@ const t = () => `/v1/t/${cfg.tenant}`
 
 // ---- Customers -------------------------------------------------------------
 export const portal = {
+  site: (site = cfg.site) => call('GET', `${t()}/sites/${site}`),
   plans: (site = cfg.site) => call('GET', `${t()}/sites/${site}/plans`),
   order: (body) => call('POST', `${t()}/orders`, { body }),
   orderStatus: (ref) => call('GET', `${t()}/orders/${encodeURIComponent(ref)}`),
@@ -129,13 +138,19 @@ export const admin = {
   error: (id) => a('GET', `/errors/${id}`),
   resolveError: (id, all_same) => a('POST', `/errors/${id}/resolve`, { all_same }),
   saveBrand: (b) => a('PUT', '/brand', b),
-  devices: (o) => a('GET', '/devices' + qs(o)),
+  devices: (o) => a('GET', '/devices' + qs(inSite(o))),
+  deviceIdentity: (id, b) => a('PUT', `/devices/${id}/identity`, b),
+  sites: () => a('GET', '/sites'),
+  createSite: (b) => a('POST', '/sites', b),
+  updateSite: (id, b) => a('PUT', `/sites/${id}`, b),
+  planSites: (id, sites) => a('PUT', `/plans/${id}/sites`, { sites }),
+  traffic: (range) => a('GET', '/traffic' + qs(inSite({ range }))),
   device: (id) => a('GET', `/devices/${id}`),
-  overview: (range) => a('GET', '/overview' + qs({ range })),
-  analytics: (what, range) => a('GET', `/analytics/${what}` + qs({ range })),
+  overview: (range) => a('GET', '/overview' + qs(inSite({ range }))),
+  analytics: (what, range) => a('GET', `/analytics/${what}` + qs(inSite({ range }))),
   customers: (o) => a('GET', '/customers' + qs(o)),
   customer: (id) => a('GET', `/customers/${id}`),
-  orders: (o) => a('GET', '/orders' + qs(o)),
+  orders: (o) => a('GET', '/orders' + qs(inSite(o))),
   refunds: (status) => a('GET', '/refunds' + qs({ status })),
   refund: (orderId, note) => a('POST', `/orders/${orderId}/refund`, { note }),
   declineRefund: (id, note) => a('POST', `/refunds/${id}/decline`, { note }),
