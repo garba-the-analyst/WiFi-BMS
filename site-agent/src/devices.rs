@@ -123,6 +123,9 @@ pub struct DevicesConfig {
     pub routeros: Option<RouterOsTarget>,
     #[serde(default)]
     pub omada: Option<OmadaTarget>,
+    /// Set `true` to stop recording who talked to what (the router's connection list is otherwise read every 30 s).
+    #[serde(default)]
+    pub no_flows: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

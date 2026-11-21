@@ -39,6 +39,10 @@ pub trait Central: Send + Sync {
     async fn devices(&self, _devices: &[crate::devices::DeviceReport]) -> Result<(), CentralError> {
         Ok(())
     }
+    /// Who talked to what since the last report, for the admin Traffic page. Best effort, never queued.
+    async fn flows(&self, _flows: &[crate::flows::FlowReport]) -> Result<(), CentralError> {
+        Ok(())
+    }
 }
 
 pub struct HttpCentral {
@@ -96,6 +100,11 @@ impl Central for HttpCentral {
 
     async fn devices(&self, devices: &[crate::devices::DeviceReport]) -> Result<(), CentralError> {
         let _: serde_json::Value = self.post("/v1/node/devices", &serde_json::json!({ "devices": devices })).await?;
+        Ok(())
+    }
+
+    async fn flows(&self, flows: &[crate::flows::FlowReport]) -> Result<(), CentralError> {
+        let _: serde_json::Value = self.post("/v1/node/flows", &serde_json::json!({ "flows": flows })).await?;
         Ok(())
     }
 }

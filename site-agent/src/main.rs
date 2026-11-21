@@ -58,6 +58,27 @@ async fn main() {
                 std::process::exit(2);
             }
         };
+        if let (Some(ros), false) = (dev.routeros.clone(), dev.no_flows) {
+            tracing::info!("traffic logging on (who talked to what, bytes only)");
+            let a = agent.clone();
+            tokio::spawn(async move {
+                let mut tick = tokio::time::interval(Duration::from_secs(30));
+                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let mut tracker = site_agent::flows::FlowTracker::default();
+                let mut first = true;
+                loop {
+                    tick.tick().await;
+                    match site_agent::flows::read_connections(&ros).await {
+                        Ok(conns) => {
+                            let flows = tracker.delta(&conns, first);
+                            first = false;
+                            a.send_flows(&flows).await;
+                        }
+                        Err(e) => tracing::debug!(error = %e, "connection list not read"),
+                    }
+                }
+            });
+        }
         if !dev.is_empty() {
             tracing::info!(every_s = dev.interval_s, "device monitoring on");
             let a = agent.clone();
