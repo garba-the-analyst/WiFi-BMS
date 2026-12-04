@@ -58,8 +58,9 @@ echo "deb [ signed-by=/usr/share/keyrings/mongodb-server-4.4.gpg ] https://repo.
 apt-get update
 apt-get install -y mongodb-org-server
 
-# This mini-PC has 3.7 GB RAM. The default WiredTiger cache (half of RAM
-# minus 1 GB) plus the controller's Java heap would swap heavily. Cap both.
+# This mini-PC has 3.7 GB RAM. The system mongod is only a package
+# dependency; the controller actually starts its own mongod on port 27217.
+# Cap the system one here and the controller's one after the .deb is in.
 if ! grep -q 'cacheSizeGB' /etc/mongod.conf; then
   sed -i '/^storage:/a\  wiredTiger:\n    engineConfig:\n      cacheSizeGB: 0.25' /etc/mongod.conf
 fi
@@ -87,8 +88,16 @@ if [ -f "$CONTROL" ] && ! grep -q -- '-Xmx512m' "$CONTROL"; then
   sed -i 's|^JAVA_OPTS="-server|JAVA_OPTS="-server -Xms128m -Xmx512m|' "$CONTROL"
 fi
 
+# The controller runs its own mongod on 127.0.0.1:27217; cap that one too.
+OMP=/opt/tplink/EAPController/properties/omada.properties
+if [ -f "$OMP" ] && ! grep -q 'wiredTigerCacheSizeGB' "$OMP"; then
+  sed -i '/^eap.mongod.args=/ s|$| --wiredTigerCacheSizeGB 0.25|' "$OMP"
+fi
+
 say "4/5  Starting the controller"
-tpeap start || true
+# restart, not start: the package's postinst already started it with the
+# old heap and MongoDB defaults.
+tpeap restart || tpeap start || true
 sleep 5
 tpeap status || true
 systemctl enable tpeap >/dev/null 2>&1 || true

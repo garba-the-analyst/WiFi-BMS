@@ -114,8 +114,10 @@ It runs on the mini-PC at `192.168.88.2`.
   with `Illegal instruction` on this CPU, so we install **MongoDB 4.4**.
 * The Omada package requires **Java 17**. Java 25 is already on the machine but is too new;
   the installer installs 17 and makes it the default `java`.
-* The mini-PC has only **3.7 GB RAM**. The installer caps MongoDB's cache at 256 MB and the
-  controller's Java heap at 512 MB, so the controller does not swap the machine to death.
+* The mini-PC has only **3.7 GB RAM**. The controller starts its **own** MongoDB on
+  `127.0.0.1:27217` (the system `mongod` on 27017 is only a package dependency). The
+  installer caps that MongoDB's cache at 256 MB and the Java heap at 512 MB, so the
+  controller does not swap the machine to death.
 
 ### 5.2 Run the installer
 
@@ -133,7 +135,10 @@ What it does:
 1. installs `openjdk-17-jre-headless` and `jsvc`, and selects Java 17;
 2. adds the MongoDB 4.4 repository and installs `mongodb-org-server`;
 3. installs the Omada `.deb`;
-4. starts `tpeap` and prints the URL.
+4. caps the controller's Java heap (`-Xmx512m`) and its own MongoDB cache
+   (`--wiredTigerCacheSizeGB 0.25` in `omada.properties`), then **restarts** `tpeap`
+   so the running process actually uses them;
+5. prints the URL.
 
 ### 5.3 First login
 
@@ -145,13 +150,17 @@ What it does:
 Check:
 
 ```bash
-systemctl is-active mongod          # active
+systemctl is-active mongod          # active (package dependency; controller uses 27217)
 sudo tpeap status                   # controller is running
-ss -ltnp | grep -E ':8043|:8088'    # listening
+ss -ltnp | grep -E ':8043|:8088|:27217'   # UI, HTTP redirect, controller MongoDB
+ps -eo args | grep '[j]svc' | grep -o -- '-Xmx[0-9]*m'   # -Xmx512m
+grep -o -- '--wiredTigerCacheSizeGB [0-9.]*' \
+  /opt/tplink/EAPController/properties/omada.properties  # 0.25
 ```
 
-If MongoDB fails, check `systemctl status mongod` and `mongod --version`. On this CPU it
-must be 4.4.x, not 5/6/7/8.
+If the controller will not start, check `systemctl status mongod` (the system instance)
+and `/opt/tplink/EAPController/logs/startup.log` (the controller and its own MongoDB).
+`mongod --version` must be 4.4.x on this CPU, not 5/6/7/8.
 
 ---
 
