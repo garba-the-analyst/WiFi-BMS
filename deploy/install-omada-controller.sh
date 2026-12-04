@@ -44,7 +44,8 @@ apt-get install -y openjdk-17-jre-headless jsvc curl gnupg ca-certificates
 # Make Java 17 the default so jsvc/`which java` in the controller use it.
 JAVA17=/usr/lib/jvm/java-17-openjdk-amd64/bin/java
 if [ -x "$JAVA17" ]; then
-  update-alternatives --set java "$JAVA17" || true
+  update-alternatives --set java "$JAVA17" 2>/dev/null \
+    || update-alternatives --install /usr/bin/java java "$JAVA17" 1711
 fi
 java -version
 
@@ -56,6 +57,13 @@ echo "deb [ signed-by=/usr/share/keyrings/mongodb-server-4.4.gpg ] https://repo.
   > /etc/apt/sources.list.d/mongodb-org-4.4.list
 apt-get update
 apt-get install -y mongodb-org-server
+
+# This mini-PC has 3.7 GB RAM. The default WiredTiger cache (half of RAM
+# minus 1 GB) plus the controller's Java heap would swap heavily. Cap both.
+if ! grep -q 'cacheSizeGB' /etc/mongod.conf; then
+  sed -i '/^storage:/a\  wiredTiger:\n    engineConfig:\n      cacheSizeGB: 0.25' /etc/mongod.conf
+fi
+
 systemctl enable --now mongod
 sleep 2
 if ! systemctl is-active --quiet mongod; then
@@ -71,6 +79,13 @@ if [ ! -f "$DEB" ]; then
   exit 1
 fi
 dpkg -i "$DEB" || { apt-get -f install -y; dpkg -i "$DEB"; }
+
+# Cap the controller heap for this 3.7 GB machine. The package hardcodes
+# JAVA_OPTS without -Xmx, so the JVM would default to a quarter of RAM.
+CONTROL=/opt/tplink/EAPController/bin/control.sh
+if [ -f "$CONTROL" ] && ! grep -q -- '-Xmx512m' "$CONTROL"; then
+  sed -i 's|^JAVA_OPTS="-server|JAVA_OPTS="-server -Xms128m -Xmx512m|' "$CONTROL"
+fi
 
 say "4/5  Starting the controller"
 tpeap start || true

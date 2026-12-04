@@ -114,6 +114,8 @@ It runs on the mini-PC at `192.168.88.2`.
   with `Illegal instruction` on this CPU, so we install **MongoDB 4.4**.
 * The Omada package requires **Java 17**. Java 25 is already on the machine but is too new;
   the installer installs 17 and makes it the default `java`.
+* The mini-PC has only **3.7 GB RAM**. The installer caps MongoDB's cache at 256 MB and the
+  controller's Java heap at 512 MB, so the controller does not swap the machine to death.
 
 ### 5.2 Run the installer
 
