@@ -489,6 +489,7 @@ Put the OID in `metrics.signal_dbm`. If the value is in tenths (e.g. `-600`), se
 | CPE signal worse than -75 dBm | Aim/obstruction | Re-aim, raise the pole, check the alignment page |
 | EAP not powering | Wrong injector / non-PoE switch | Use the included 24 V injector; the LS1008G is not PoE |
 | CPE not powering | 802.3af port used | Use the CPE's passive 24 V injector only |
+| Router date is stale / NTP says `waiting` | No WAN on `ether1`, so NTP cannot sync | Check Starlink→`ether1`; `/ip dhcp-client print` must show a bound lease and a default route. The clock corrects itself once WAN is up. |
 | `CoA-NAK` when disconnecting a customer | RouterOS needs `Framed-IP-Address` | Already fixed in the agent; make sure the rebuilt binary is installed |
 
 ---
