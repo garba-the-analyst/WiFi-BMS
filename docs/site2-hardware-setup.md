@@ -164,8 +164,13 @@ Open Winbox → **New Terminal** (or SSH as `admin`) and paste the contents of:
 deploy/routeros-site2-extra.rsc
 ```
 
+> **On this build this script has already been imported and verified.** Skip to the
+> verification below unless you are rebuilding the router from scratch.
+
 It is guarded, so running it twice is safe. It adds:
 
+* a self-signed certificate and `www-ssl` on 443, so the site agent can use the RouterOS
+  REST API (RouterOS will not complete TLS with `certificate=none`);
 * `mgmt-pool` `192.168.88.100-199` and `mgmt-dhcp` on `bridge`;
 * `ether3` removed from the bridge, with `10.20.0.1/22`;
 * `hs-pool-remote`, `hs-dhcp-remote`, `hsprof-remote`, `hotspot-remote`;
@@ -412,31 +417,44 @@ interference; a bench pass does not guarantee a roof pass.
 
 ## 12. Add the hardware to the Devices page
 
-The agent reads `/etc/wifi-bms/devices.json`. It needs the RouterOS REST API and a
-read-only user first. `www-ssl` is currently **disabled** on this router:
+The agent reads `/etc/wifi-bms/devices.json`. `deploy/routeros-site2-extra.rsc` already
+enables the RouterOS REST API on 443 with a self-signed certificate.
+
+**On this build the read-only user is already created** (`agent`, group `readonly-api`) and
+its password is in the git-ignored `deploy/devices.site2.local.json`. For a rebuild, create
+it with:
 
 ```
-/ip service enable www-ssl
-/ip service set www-ssl address=192.168.88.0/24 certificate=none
-/user group add name=readonly-api policy=read,api,rest-api,!write,!policy,!test,!sensitive,!password
+/user group add name=readonly-api policy=read,api,rest-api
 /user add name=agent group=readonly-api password=<long-random-password>
 ```
 
-Use `deploy/devices.site2.example.json` as the starting point, fill in the real SNMP
-community/OIDs and Omada IDs, then:
+Prove it from the mini-PC (the agent accepts the self-signed certificate):
+
+```bash
+curl -sk -u agent:<password> https://192.168.88.1/rest/system/resource | head -c 200
+```
+
+If that returns JSON, the Devices page can read the router. If it hangs or returns
+nothing, check `/ip service print where name=www-ssl` (must have `certificate=w2l-web`).
+
+Start with the router only — `deploy/devices.site2.local.json` already has that collector
+and nothing that can fail. Install it now, then add SNMP/Omada once the hardware and
+controller exist:
 
 ```bash
 sudo install -m 640 -o root -g wifibms \
-  ~/Documents/Wifi-BMS/deploy/devices.site2.example.json /etc/wifi-bms/devices.json
-# edit /etc/wifi-bms/devices.json with the real values
+  ~/Documents/Wifi-BMS/deploy/devices.site2.local.json /etc/wifi-bms/devices.json
 sudo sed -i 's|^#\?DEVICES_FILE=.*|DEVICES_FILE=/etc/wifi-bms/devices.json|' /etc/wifi-bms/site-agent.env
 sudo systemctl restart site-agent
 journalctl -u site-agent -n 20 --no-pager
 ```
 
-Then check Admin → **Devices**. You should see the router, both CPEs, both EAPs, and the
-clients on each AP. If a source fails, the Error log shows `hardware.collector_failed` with
-the reason.
+When the hardware is up, merge the entries from `deploy/devices.site2.example.json`
+(SNMP community/OIDs, Omada IDs) into `/etc/wifi-bms/devices.json` and restart the agent.
+Check Admin → **Devices**. You should see the router, both CPEs, both EAPs, and the clients
+on each AP. If a source fails, the Error log shows `hardware.collector_failed` with the
+reason.
 
 For CPE signal strength, enable SNMP on each CPE and find the signal OID from the mini-PC:
 

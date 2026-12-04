@@ -15,6 +15,21 @@
 #   Both hotspots are the same site-2, so vouchers work at either end.
 
 # ---------------------------------------------------------------------------
+# 0. HTTPS REST API for the site agent (Devices page)
+#    RouterOS needs a real certificate for www-ssl; `certificate=none` opens
+#    the port but never completes the TLS handshake.
+# ---------------------------------------------------------------------------
+:if ([:len [/certificate find where name="w2l-ca"]] = 0) do={
+  /certificate add name=w2l-ca common-name=w2l-ca key-usage=key-cert-sign,crl-sign
+  /certificate sign w2l-ca name=w2l-ca
+}
+:if ([:len [/certificate find where name="w2l-web"]] = 0) do={
+  /certificate add name=w2l-web common-name=192.168.88.1 key-usage=tls-server
+  /certificate sign w2l-web ca=w2l-ca name=w2l-web
+}
+/ip service set www-ssl certificate=w2l-web address=192.168.88.0/24 disabled=no
+
+# ---------------------------------------------------------------------------
 # 1. Management DHCP on the bridge (for the EAPs and a laptop)
 # ---------------------------------------------------------------------------
 :if ([:len [/ip pool find where name="mgmt-pool"]] = 0) do={
@@ -66,7 +81,8 @@
 }
 :if ([:len [/ip hotspot find where name="hotspot-remote"]] = 0) do={
   /ip hotspot add name=hotspot-remote interface=ether3 \
-    address-pool=hs-pool-remote profile=hsprof-remote disabled=no
+    address-pool=hs-pool-remote profile=hsprof-remote \
+    idle-timeout=5m addresses-per-mac=2 disabled=no
 }
 
 # ---------------------------------------------------------------------------

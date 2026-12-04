@@ -7,6 +7,9 @@ target/
 # Real per-site agent env files hold tokens and shared secrets.
 deploy/site-agent.env.site[0-9]*
 !deploy/site-agent.env.site[0-9]*.example
+
+# Real Devices-page configs hold device passwords.
+deploy/*.local.json
 *.pem
 *.key
 node_modules/
