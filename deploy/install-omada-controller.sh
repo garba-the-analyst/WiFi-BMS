@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Install the TP-Link Omada Software Controller on the site mini-PC.
+#
+# Run with sudo:
+#   sudo ./deploy/install-omada-controller.sh [path-to-omada.deb]
+#
+# Why MongoDB 4.4 and NOT 8.0:
+#   This site PC (Intel Core i5 M 460, Arrandale) has no AVX instruction
+#   support. MongoDB 5.0+ requires AVX and dies with "Illegal instruction"
+#   on this CPU. MongoDB 4.4 is the newest release that runs here, and the
+#   Omada package accepts any mongodb-org-server >= 3.0.0 and < 8.1.0.
+#
+# Why Java 17:
+#   The Omada package declares java17-runtime-headless and its pre-install
+#   script refuses anything older. Java 25 is installed on this machine but
+#   is too new for this controller; install 17 and make it the default java.
+#
+# The controller listens on:
+#   https://<mini-pc>:8043   (web UI)
+#   http://<mini-pc>:8088    (redirects to 8043)
+set -euo pipefail
+
+DEB="${1:-}"
+if [ -z "$DEB" ]; then
+  for p in \
+    "/home/${SUDO_USER:-$(id -un)}/Downloads/omada/Omada_Network_Application_v6.2.10.17_linux_x64.deb" \
+    /tmp/opencode/omada/Omada_Network_Application_v6.2.10.17_linux_x64.deb
+  do
+    if [ -f "$p" ]; then DEB="$p"; break; fi
+  done
+fi
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "Run this with sudo:  sudo $0 ${1:-}" >&2
+  exit 1
+fi
+
+say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+
+say "1/5  Installing Java 17 and jsvc"
+apt-get update
+apt-get install -y openjdk-17-jre-headless jsvc curl gnupg ca-certificates
+
+# Make Java 17 the default so jsvc/`which java` in the controller use it.
+JAVA17=/usr/lib/jvm/java-17-openjdk-amd64/bin/java
+if [ -x "$JAVA17" ]; then
+  update-alternatives --set java "$JAVA17" || true
+fi
+java -version
+
+say "2/5  Installing MongoDB 4.4 (non-AVX build)"
+install -d -m 0755 /usr/share/keyrings
+curl -fsSL https://www.mongodb.org/static/pgp/server-4.4.asc \
+  | gpg --dearmor --yes -o /usr/share/keyrings/mongodb-server-4.4.gpg
+echo "deb [ signed-by=/usr/share/keyrings/mongodb-server-4.4.gpg ] https://repo.mongodb.org/apt/ubuntu focal/mongodb-org/4.4 multiverse" \
+  > /etc/apt/sources.list.d/mongodb-org-4.4.list
+apt-get update
+apt-get install -y mongodb-org-server
+systemctl enable --now mongod
+sleep 2
+if ! systemctl is-active --quiet mongod; then
+  echo "ERROR: mongod did not start. Run: systemctl status mongod" >&2
+  exit 1
+fi
+mongod --version | head -1
+
+say "3/5  Installing the Omada controller package"
+if [ ! -f "$DEB" ]; then
+  echo "ERROR: package not found: $DEB" >&2
+  echo "Download it from https://support.omadanetworks.com/en/product/omada-software-controller?resourceType=download" >&2
+  exit 1
+fi
+dpkg -i "$DEB" || { apt-get -f install -y; dpkg -i "$DEB"; }
+
+say "4/5  Starting the controller"
+tpeap start || true
+sleep 5
+tpeap status || true
+systemctl enable tpeap >/dev/null 2>&1 || true
+
+say "5/5  Done"
+IP=$(hostname -I | awk '{print $1}')
+echo "Open the controller:  https://${IP:-<mini-pc-ip>}:8043"
+echo "If the browser warns about the self-signed certificate, accept it once."

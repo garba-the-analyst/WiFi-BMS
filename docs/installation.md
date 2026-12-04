@@ -7,6 +7,10 @@ look for the same word nearby: the order of the steps is what matters.
 > **Honesty note.** The platform is tested against a real database and in a browser. The router, FreeRADIUS, CPE and access-point steps follow the
 > vendors' documented behaviour but have **not been run on your hardware yet**. Do the first site on a table with one AP and one phone before mounting anything.
 
+> **Site 2 build.** For the exact hardware in use (2 × CPE510, 2 × EAP225-Outdoor, Archer C60,
+> Omada controller, remote-workspace hotspot), follow **[`docs/site2-hardware-setup.md`](site2-hardware-setup.md)**.
+> It is the bench-to-mount runbook for this site and replaces the generic CPE/AP steps below.
+
 **Have ready:** a laptop with an Ethernet port, Winbox (mikrotik.com/download), a phone, a notebook for the address sheet, the Paystack account, the VPS login.
 
 ## 0. The plan on one page

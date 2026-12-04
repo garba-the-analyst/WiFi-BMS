@@ -1,0 +1,56 @@
+{
+  "interval_s": 60,
+
+  "ping": [
+    {
+      "name": "Archer C60 (remote workspace)",
+      "ip": "10.20.0.2",
+      "kind": "ap",
+      "model": "TP-Link Archer C60"
+    }
+  ],
+
+  "snmp": [
+    {
+      "name": "CPE510 hub (main)",
+      "ip": "10.20.0.10",
+      "kind": "cpe",
+      "model": "TP-Link CPE510",
+      "peer": "CPE510 remote (workspace)",
+      "community": "REPLACE_WITH_SNMP_COMMUNITY",
+      "metrics": {
+        "signal_dbm": "REPLACE.WITH.SIGNAL.OID",
+        "noise_dbm": "REPLACE.WITH.NOISE.OID"
+      },
+      "scale": { "signal_dbm": 1.0 }
+    },
+    {
+      "name": "CPE510 remote (workspace)",
+      "ip": "10.20.0.11",
+      "kind": "cpe",
+      "model": "TP-Link CPE510",
+      "peer": "CPE510 hub (main)",
+      "community": "REPLACE_WITH_SNMP_COMMUNITY",
+      "metrics": {
+        "signal_dbm": "REPLACE.WITH.SIGNAL.OID",
+        "noise_dbm": "REPLACE.WITH.NOISE.OID"
+      },
+      "scale": { "signal_dbm": 1.0 }
+    }
+  ],
+
+  "routeros": {
+    "name": "MikroTik router",
+    "url": "https://192.168.88.1",
+    "user": "agent",
+    "pass": "REPLACE_WITH_ROUTER_AGENT_PASSWORD"
+  },
+
+  "omada": {
+    "url": "https://192.168.88.2:8043",
+    "omada_id": "REPLACE_WITH_OMADA_ID",
+    "site_id": "REPLACE_WITH_OMADA_SITE_ID",
+    "client_id": "REPLACE_WITH_CLIENT_ID",
+    "client_secret": "REPLACE_WITH_CLIENT_SECRET"
+  }
+}
