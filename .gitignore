@@ -3,6 +3,10 @@ target/
 .env
 .env.*
 !.env.example
+
+# Real per-site agent env files hold tokens and shared secrets.
+deploy/site-agent.env.site[0-9]*
+!deploy/site-agent.env.site[0-9]*.example
 *.pem
 *.key
 node_modules/

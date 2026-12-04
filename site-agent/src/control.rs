@@ -19,6 +19,9 @@ use tokio::process::Command;
 pub struct SessionRef {
     pub acct_session_id: String,
     pub username: String,
+    /// The session's address. RouterOS only accepts a CoA/Disconnect for a
+    /// live hotspot session when `Framed-IP-Address` identifies it.
+    pub ip: Option<String>,
 }
 
 #[async_trait]
@@ -35,6 +38,9 @@ pub trait RouterControl: Send + Sync {
 pub fn radclient_input(s: &SessionRef, extra: &[(&str, String)]) -> String {
     let clean = |v: &str| v.chars().filter(|c| !matches!(c, '"' | '\\' | '\n' | '\r')).collect::<String>();
     let mut out = format!("Acct-Session-Id = \"{}\"\nUser-Name = \"{}\"\n", clean(&s.acct_session_id), clean(&s.username));
+    if let Some(ip) = s.ip.as_deref().filter(|ip| !ip.is_empty()) {
+        out.push_str(&format!("Framed-IP-Address = \"{}\"\n", clean(ip)));
+    }
     for (k, v) in extra {
         out.push_str(&format!("{k} = \"{}\"\n", clean(v)));
     }
@@ -150,18 +156,27 @@ mod tests {
     use super::*;
 
     fn sess() -> SessionRef {
-        SessionRef { acct_session_id: "81000001".into(), username: "tkabc".into() }
+        SessionRef { acct_session_id: "81000001".into(), username: "tkabc".into(), ip: Some("10.10.3.247".into()) }
     }
 
     #[test]
     fn coa_packet_text_is_exact() {
         let t = radclient_input(&sess(), &[("Mikrotik-Rate-Limit", "250k/500k".into()), ("Session-Timeout", "3600".into())]);
-        assert_eq!(t, "Acct-Session-Id = \"81000001\"\nUser-Name = \"tkabc\"\nMikrotik-Rate-Limit = \"250k/500k\"\nSession-Timeout = \"3600\"\n");
+        assert_eq!(
+            t,
+            "Acct-Session-Id = \"81000001\"\nUser-Name = \"tkabc\"\nFramed-IP-Address = \"10.10.3.247\"\nMikrotik-Rate-Limit = \"250k/500k\"\nSession-Timeout = \"3600\"\n"
+        );
+    }
+
+    #[test]
+    fn no_ip_means_no_framed_ip_attribute() {
+        let s = SessionRef { acct_session_id: "1".into(), username: "tkabc".into(), ip: None };
+        assert_eq!(radclient_input(&s, &[]), "Acct-Session-Id = \"1\"\nUser-Name = \"tkabc\"\n");
     }
 
     #[test]
     fn hostile_values_cannot_inject_extra_attributes() {
-        let s = SessionRef { acct_session_id: "1\"\nSession-Timeout = \"9999999".into(), username: "u\\".into() };
+        let s = SessionRef { acct_session_id: "1\"\nSession-Timeout = \"9999999".into(), username: "u\\".into(), ip: None };
         let t = radclient_input(&s, &[]);
         assert_eq!(t.lines().count(), 2, "a newline in a value must not start a new attribute: {t:?}");
         assert!(!t.contains("\\"));

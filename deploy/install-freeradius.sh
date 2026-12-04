@@ -24,23 +24,71 @@ sed "s/CHANGE_ME_LOCAL_KEY/$KEY/" "$HERE/freeradius-wifibms.policy" > $D/policy.
 chown root:freerad $D/policy.d/wifibms; chmod 640 $D/policy.d/wifibms
 
 python3 - "$D" "$ROUTER" "$SECRET" <<'PY'
-import sys
+import re, shutil, sys
 d, router, secret = sys.argv[1:4]
-p = d + "/sites-enabled/default"
-s = open(p).read()
-if "wifibms_rest" not in s:
-    if "authorize {\n" not in s or "accounting {\n" not in s:
-        sys.exit("Unexpected sites-enabled/default layout: no authorize/accounting section found")
-    s = s.replace("authorize {\n", "authorize {\n\twifibms_rest\n\tupdate control {\n\t\tAuth-Type := Accept\n\t}\n", 1)
-    s = s.replace("accounting {\n", "accounting {\n\twifibms_rest\n", 1)
-    open(p, "w").write(s)
+
+# --- clients.conf: remove ANY block for this router, whatever it is called ---
+# The old name-based regex missed a leftover `client mikrotik` with the same
+# IP, so FreeRADIUS refused to start ("Failed to add duplicate client").
 c = d + "/clients.conf"
-t = open(c).read()
-if "client wifibms-router" in t:
-    import re
-    t = re.sub(r"client wifibms-router \{.*?\n\}\n", "", t, flags=re.S)
+shutil.copy(c, d + "/wifibms-backup/clients.conf.before-install")
+lines = open(c).read().splitlines(keepends=True)
+ip_re = re.compile(r"ipaddr\s*=\s*" + re.escape(router) + r"\b")
+kept, i = [], 0
+while i < len(lines):
+    m = re.match(r"\s*client\s+([^\s{]+)\s*\{", lines[i])
+    if not m:
+        kept.append(lines[i]); i += 1; continue
+    name = m.group(1)
+    depth = lines[i].count("{") - lines[i].count("}")
+    block = [lines[i]]; i += 1
+    while i < len(lines) and depth > 0:
+        block.append(lines[i])
+        depth += lines[i].count("{") - lines[i].count("}")
+        i += 1
+    body = "".join(block)
+    if name in ("wifibms-router", "mikrotik") or ip_re.search(body):
+        continue  # drop an old/duplicate definition for this router
+    kept.extend(block)
+t = "".join(kept)
+if not t.endswith("\n"):
+    t += "\n"
 t += "\nclient wifibms-router {\n\tipaddr = %s\n\tsecret = %s\n}\n" % (router, secret)
 open(c, "w").write(t)
+
+# --- sites-enabled/default: call the policy once, and trust its accept ---
+p = d + "/sites-enabled/default"
+shutil.copy(p, d + "/wifibms-backup/default.before-install")
+s = open(p).read()
+
+def section(text, name):
+    m = re.search(r"(?m)^" + name + r"\s*\{\s*\n", text)
+    if not m:
+        sys.exit("Unexpected sites-enabled/default layout: no %s section" % name)
+    start, depth, i = m.end(), 1, m.end()
+    while i < len(text) and depth > 0:
+        if text[i] == "{": depth += 1
+        elif text[i] == "}": depth -= 1
+        i += 1
+    return start, i
+
+a_start, a_end = section(s, "authorize")
+block = s[a_start:a_end]
+if "wifibms_rest" not in block:
+    block = "\twifibms_rest\n" + block
+if "Auth-Type := Accept" not in block:
+    m = re.search(r"(?m)^([ \t]*)wifibms_rest[ \t]*$", block)
+    if m:
+        ind = m.group(1)
+        block = block[:m.end()] + "\n" + ind + "update control {\n" + ind + "\tAuth-Type := Accept\n" + ind + "}" + block[m.end():]
+s = s[:a_start] + block + s[a_end:]
+
+c_start, c_end = section(s, "accounting")
+block = s[c_start:c_end]
+if "wifibms_rest" not in block:
+    s = s[:c_start] + "\twifibms_rest\n" + block + s[c_end:]
+
+open(p, "w").write(s)
 PY
 echo "Checking the configuration..."
 freeradius -XC > /tmp/freeradius-check.log 2>&1 && tail -1 /tmp/freeradius-check.log || { tail -15 /tmp/freeradius-check.log; echo "FAILED: see above"; exit 1; }

@@ -189,7 +189,7 @@ impl Agent {
     }
 
     async fn apply(&self, req: &AccountingReq, reply: &AccountingReply) {
-        let session = SessionRef { acct_session_id: req.acct_session_id.clone(), username: req.username.clone() };
+        let session = SessionRef { acct_session_id: req.acct_session_id.clone(), username: req.username.clone(), ip: req.ip.clone() };
         if req.status == "stop" {
             self.sessions.lock().expect("sessions lock").remove(&req.username);
             return;
