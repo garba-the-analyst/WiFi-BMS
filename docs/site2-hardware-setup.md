@@ -177,7 +177,11 @@ It is guarded, so running it twice is safe. It adds:
 * `ether3` removed from the bridge, with `10.20.0.1/22`;
 * `hs-pool-remote`, `hs-dhcp-remote`, `hsprof-remote`, `hotspot-remote`;
 * `ip-binding` **bypass** entries for the CPEs and the Archer, so the main LAN can manage
-  them (walled-garden only lets clients reach out, not the LAN reach in).
+  them (walled-garden only lets clients reach out, not the LAN reach in);
+* `ether3` added to the `LAN` interface list — without this the default input firewall
+  drops DHCP/DNS from the remote clients;
+* customer-isolation rules: no router admin from `ether3`, no remote→management, and no
+  traffic between `10.10.0.0/22` and `10.20.0.0/22`.
 
 Verify:
 
@@ -479,6 +483,7 @@ Put the OID in `metrics.signal_dbm`. If the value is in tenths (e.g. `-600`), se
 | EAP clients get no address / no portal | SSID VLAN not set to 10 | Set SSID→VLAN 10 in the controller |
 | Main EAP clients get `192.168.88.x` instead of `10.10.x` | SSID is untagged or VLAN 10 is not applied | Check the SSID VLAN and that the switch passes tagged frames |
 | Remote clients get `192.168.88.x` | Archer is in router mode or CPE hub is on the switch | Archer AP mode, DHCP off; CPE hub on `ether3` |
+| Remote clients get no address at all | `ether3` is not in the `LAN` interface list, so the input firewall drops DHCP | Run the router script; `/interface list member print` must show `LAN ether3` |
 | Remote clients get `10.20.x` but no portal | Archer is NATing or the hotspot profile address is wrong | AP mode; `hsprof-remote` must have `hotspot-address=10.20.0.1` |
 | CPE link associates but no traffic | Remote CPE in AP Router/WISP mode | Use **Client** mode |
 | CPE signal worse than -75 dBm | Aim/obstruction | Re-aim, raise the pole, check the alignment page |

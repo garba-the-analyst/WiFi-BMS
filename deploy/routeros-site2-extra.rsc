@@ -101,6 +101,32 @@
 }
 
 # ---------------------------------------------------------------------------
+# 5b. Remote segment must be in LAN, or the default input firewall drops
+#     DHCP/DNS from the remote clients. Then mirror the main site's rules:
+#     no router admin from customers, no customer -> management, and no
+#     traffic between the two customer subnets.
+# ---------------------------------------------------------------------------
+:if ([:len [/interface list member find where list="LAN" interface="ether3"]] = 0) do={
+  /interface list member add list=LAN interface=ether3
+}
+:if ([:len [/ip firewall filter find where comment="no admin from remote customers"]] = 0) do={
+  /ip firewall filter add chain=input action=drop protocol=tcp in-interface=ether3 \
+    dst-port=22,23,8291,8728,8729 comment="no admin from remote customers"
+}
+:if ([:len [/ip firewall filter find where comment="remote customers cannot reach management"]] = 0) do={
+  /ip firewall filter add chain=forward action=drop src-address=10.20.0.0/22 \
+    dst-address=192.168.88.0/24 comment="remote customers cannot reach management"
+}
+:if ([:len [/ip firewall filter find where comment="no main-to-remote customer access"]] = 0) do={
+  /ip firewall filter add chain=forward action=drop src-address=10.10.0.0/22 \
+    dst-address=10.20.0.0/22 comment="no main-to-remote customer access"
+}
+:if ([:len [/ip firewall filter find where comment="no remote-to-main customer access"]] = 0) do={
+  /ip firewall filter add chain=forward action=drop src-address=10.20.0.0/22 \
+    dst-address=10.10.0.0/22 comment="no remote-to-main customer access"
+}
+
+# ---------------------------------------------------------------------------
 # 6. Show the result
 # ---------------------------------------------------------------------------
 :put "---- management DHCP ----"
