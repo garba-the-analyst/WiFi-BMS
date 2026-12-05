@@ -153,7 +153,7 @@ Check:
 systemctl is-active mongod          # active (package dependency; controller uses 27217)
 sudo tpeap status                   # controller is running
 ss -ltnp | grep -E ':8043|:8088|:27217'   # UI, HTTP redirect, controller MongoDB
-ps -eo args | grep '[j]svc' | grep -o -- '-Xmx[0-9]*m'   # -Xmx512m
+ps -eo args | grep 'OmadaLinuxMain' | grep -o -- '-Xmx[0-9]*m'   # -Xmx512m
 grep -o -- '--wiredTigerCacheSizeGB [0-9.]*' \
   /opt/tplink/EAPController/properties/omada.properties  # 0.25
 ```
