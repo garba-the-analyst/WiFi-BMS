@@ -1,16 +1,18 @@
 <!-- Upload as hotspot/login.html on EACH site's router (Files > hotspot), replacing the default.
-     Change site=site-1 per site. Sends the customer to the portal with what it needs to log them in.
-     Validate $(variables) on the real router: names can differ between RouterOS versions. -->
+     Replace __SITE__ with this site's slug (site-1, site-2, ...) and __PUBLIC_HOST__
+     with the portal host (for example wifi.waste2light.com). Every site uses the
+     same template; only those two values change. -->
 <html>
 <head><meta charset="utf-8"><title>Wi-Fi</title></head>
 <body>
-<noscript><p><a href="https://wifi.waste2light.com/">Continue to the Wi-Fi portal</a></p></noscript>
+<noscript><p><a href="https://__PUBLIC_HOST__/">Continue to the Wi-Fi portal</a></p></noscript>
 <script>
-  var q = '?site=site-1' +
+  var q = '?site=__SITE__' +
     '&mac=' + encodeURIComponent('$(mac)') +
     '&link=' + encodeURIComponent('$(link-login-only)') +
+    '&logout=' + encodeURIComponent('$(link-logout)') +
     '&dst=' + encodeURIComponent('$(link-orig)');
-  location.replace('https://wifi.waste2light.com/' + q);
+  location.replace('https://__PUBLIC_HOST__/' + q);
 </script>
 </body>
 </html>

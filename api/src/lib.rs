@@ -42,6 +42,7 @@ pub mod staff;
 pub mod tenants;
 pub mod tether;
 pub mod totp;
+pub mod usage;
 pub mod vouchers;
 
 use std::sync::Arc;
@@ -58,6 +59,10 @@ use secrets::MasterKey;
 pub struct Config {
     /// Where customers return after paying, e.g. `https://wifi.example.com`.
     pub public_base_url: String,
+    /// The hotspot login page on each site's router. DHCP option 114 points
+    /// phones here so the router can add the MAC and login link to the URL.
+    /// Every site in this platform uses the same hotspot gateway by default.
+    pub hotspot_login_url: String,
     /// Domain for placeholder payer emails when a customer gives none.
     pub fallback_email_domain: String,
     /// Believe `X-Forwarded-For`. Turn on ONLY when the API sits behind your own reverse proxy.

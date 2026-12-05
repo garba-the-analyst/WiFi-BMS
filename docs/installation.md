@@ -63,7 +63,7 @@ For `www-ssl` the certificate can stay blank for now; the agent reads RouterOS t
 3. **RADIUS** (left menu) → **+**: Service `hotspot`, Address `192.168.88.2`, Secret = your `RADIUS_SECRET`, Timeout `3s`. Click the **Incoming** button: tick **Accept**, Port `3799`.
 4. **IP → Hotspot → Walled Garden** tab → **+** (Action allow), one entry each for Dst. Host: `wifi.waste2light.com`, `*.paystack.com`, `*.paystack.co`, `js.paystack.co`, `checkout.paystack.com`.
    (`deploy/routeros-hotspot.rsc` does steps 2-4 in one paste; edit the secret first.)
-5. **Files** (left menu): drag `deploy/routeros-login.html` into the window, then rename it to `hotspot/login.html` (replace the existing one). Open it first and set `site=site-1` to your site name.
+5. **Files** (left menu): drag `deploy/routeros-login.html` into the window, then rename it to `hotspot/login.html` (replace the existing one). Open it first and replace `__SITE__` with this site's slug and `__PUBLIC_HOST__` with the portal host. Every site uses the same file; only those two values change.
 6. **IP → Hotspot → Server Profiles → hsprof1 → General**: if the portal page looks half-loaded, confirm *HTML Directory* is `hotspot`.
 
 ### 1.4 Switch and devices
@@ -159,8 +159,17 @@ Check: `curl -H "X-Agent-Key: <LOCAL_KEY>" localhost:8081/healthz` and `journalc
 ### 3.3 FreeRADIUS
 1. `sudo cp deploy/freeradius-rest.conf /etc/freeradius/3.0/mods-available/rest` and edit both `X-Agent-Key` lines to your `LOCAL_KEY`.
    Enable: `sudo ln -s /etc/freeradius/3.0/mods-available/rest /etc/freeradius/3.0/mods-enabled/rest`.
-2. `sudo nano /etc/freeradius/3.0/sites-enabled/default`: in the `authorize { }` section add `rest` and `update control { Auth-Type := Accept }`; in `accounting { }` add `rest`.
-   Comment out modules you do not need there (`chap`, `files`, `pap`...).
+2. `sudo nano /etc/freeradius/3.0/sites-enabled/default`: in the `authorize { }` section add `rest`, then accept only when it answered:
+   ```
+   authorize {
+       preprocess
+       rest
+       if (ok || updated) {
+           update control { Auth-Type := Accept }
+       }
+   }
+   ```
+   In `accounting { }` add `rest`. Do not add an unconditional `update control { Auth-Type := Accept }`; that would let any device online when the voucher check fails or the platform is down. Comment out modules you do not need there (`chap`, `files`, `pap`...).
 3. `sudo nano /etc/freeradius/3.0/clients.conf`, append:
    ```
    client mikrotik {

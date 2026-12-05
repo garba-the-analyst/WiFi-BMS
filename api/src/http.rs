@@ -13,7 +13,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::admin;
@@ -25,6 +25,7 @@ use crate::orders::{create_order, order_status, CreateOrder, CreatedOrder, Order
 use crate::paystack::{signature_is_valid, WebhookEvent};
 use crate::radius::{self, AccountingReply, AccountingRequest, AuthorizeReply, AuthorizeRequest, ConnectRequest, Ticket};
 use crate::refunds;
+use crate::usage::{self, UsageView};
 use crate::AppState;
 use crate::{complaints, errapi, staff, tenants, vouchers};
 
@@ -32,6 +33,11 @@ pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/v1/t/:tenant/sites/:site/plans", get(plans))
+        // The router can advertise this in DHCP option 114, so phones open the
+        // portal without the customer changing mobile-data or DNS settings.
+        .route("/v1/t/:tenant/sites/:site/captive", get(captive))
+        // The page the hotspot sends a customer to after it accepts their login.
+        .route("/v1/t/:tenant/sites/:site/usage", get(usage))
         .route("/v1/t/:tenant/orders", post(new_order))
         .route("/v1/t/:tenant/orders/:reference", get(get_order))
         .route("/v1/t/:tenant/webhooks/paystack", post(paystack_webhook))
@@ -152,6 +158,51 @@ async fn plans(State(st): State<AppState>, Path((tenant, site)): Path<(String, S
                 up_kbps: r.plan.speed.up_kbps,
             })
             .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct UsageQuery {
+    /// The one-time ticket username the portal was given at sign-in.
+    username: String,
+    mac: String,
+}
+
+async fn usage(
+    State(st): State<AppState>,
+    Path((tenant, site)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(q): Query<UsageQuery>,
+) -> Result<Json<UsageView>> {
+    Ok(Json(usage::device_usage(&st, &tenant, &site, &q.username, &q.mac, &headers).await?))
+}
+
+/// RFC 8908 captive-portal API, advertised through DHCP option 114. Phones that
+/// support it open the router's login page, even when mobile data is still on.
+/// That page is what adds the MAC, login link and logout link to the URL, so
+/// the portal gets everything it needs to authorise the device.
+#[derive(Serialize)]
+struct CaptivePortal {
+    captive: bool,
+    #[serde(rename = "user-portal-url")]
+    user_portal_url: String,
+}
+
+async fn captive(
+    State(st): State<AppState>,
+    Path((tenant, site)): Path<(String, String)>,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<CaptivePortal>)> {
+    let tenant_id = tenant_id_by_slug(&st.pool, &tenant).await?;
+    let mut tx = tenant_tx(&st.pool, tenant_id).await?;
+    sqlx::query("SELECT 1 FROM sites WHERE slug = $1 AND status = 'active'")
+        .bind(&site)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    tx.commit().await?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/captive+json")],
+        Json(CaptivePortal { captive: true, user_portal_url: st.config.hotspot_login_url.clone() }),
     ))
 }
 

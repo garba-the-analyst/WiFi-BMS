@@ -6,12 +6,20 @@
     </header>
 
     <h1>Get online</h1>
-    <p class="muted" style="margin:6px 0 16px">Pick a plan. Time only counts while you are actually using the internet.</p>
+    <p class="muted" style="margin:6px 0 16px">You are connected to the Wi-Fi. Enter your access code, sign in, or buy a plan. Time only counts while you are using the internet.</p>
 
-    <router-link to="/connect" class="card row between" style="color:inherit;text-decoration:none;margin-bottom:16px">
-      <span><strong>Already have an access code?</strong><br /><span class="muted small">Enter it to connect</span></span>
+    <div class="card stack" style="margin-bottom:16px">
+      <h2>Already have access?</h2>
+      <router-link class="btn block" to="/connect">Enter my access code</router-link>
+      <router-link class="btn ghost block" to="/member">Sign in to my account</router-link>
+    </div>
+
+    <router-link v-if="last" to="/usage" class="card row between" style="color:inherit;text-decoration:none;margin-bottom:16px">
+      <span><strong>Check my usage</strong><br /><span class="muted small">See the time, data and voucher status</span></span>
       <span aria-hidden="true">›</span>
     </router-link>
+
+    <h2 style="margin:20px 0 8px">Buy a plan</h2>
 
     <div v-if="loading" class="row" style="justify-content:center;padding:30px"><span class="spinner" aria-label="Loading plans"></span></div>
     <Notice :text="error" kind="bad" />
@@ -57,6 +65,8 @@ import Notice from '../components/Notice.vue'
 const cfg = config()
 const plans = ref([]), picked = ref(null), loading = ref(true), error = ref('')
 const phone = ref(''), email = ref(''), paying = ref(false), payError = ref('')
+const last = ref(null)
+try { last.value = JSON.parse(localStorage.getItem('bms_last_session') || 'null') } catch { /* ignore */ }
 
 function describe(p) {
   const parts = []

@@ -7,6 +7,7 @@ const routes = [
   { path: '/', component: () => import('./views/Plans.vue') },
   { path: '/order/:reference', component: () => import('./views/Order.vue'), props: true },
   { path: '/connect', component: () => import('./views/Connect.vue') },
+  { path: '/usage', component: () => import('./views/Usage.vue') },
   { path: '/help', component: () => import('./views/Report.vue') },
   { path: '/member', component: () => import('./views/MemberAuth.vue') },
   { path: '/member/home', component: () => import('./views/MemberHome.vue') },

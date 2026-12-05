@@ -76,8 +76,11 @@ There is no admin subdomain. Hiding `/admin` is not the protection; the sign-in,
 4. Firewall the VPS to ports 80/443 (and SSH from your own address).
 
 ### The router
-- Upload `deploy/routeros-login.html` as the hotspot's `login.html` (set `site=` per router). It sends the customer to the portal;
-  the portal then logs them in with a one-time ticket by GET to the router's `link-login-only` address.
-- Walled garden: allow `wifi.waste2light.com`, `*.paystack.com`, `*.paystack.co`, `js.paystack.co`, `checkout.paystack.com`
+- Upload `deploy/routeros-login.html` as the hotspot's `login.html`, replacing `__SITE__` and `__PUBLIC_HOST__` for each router.
+  It sends the customer to the portal; the portal then logs them in with a one-time ticket by GET to the router's `link-login-only` address.
+- Walled garden: allow the portal host, `*.paystack.com`, `*.paystack.co`, `js.paystack.co`, `checkout.paystack.com`
   so customers can reach the portal and pay before they are online. Add Cloudflare's challenge hosts only if you enable its challenges on the site.
+- The router's built-in hotspot login page handles the phone's captive-portal check, so the portal opens with the phone's normal settings.
+  The customer does not need to turn off mobile data or change Private DNS. An active VPN can still hide the portal; that is a choice on the phone.
+- After login the router sends the customer to `/usage`, which shows the plan or voucher, its status, time and data left, speed and session totals.
 - Change `terms.html` (`web/public/terms.html`) to your real terms before launch; have them reviewed for Nigerian law.

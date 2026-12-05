@@ -97,3 +97,45 @@ A device is marked **needs attention** (and one Error-log entry is written when 
 It is **offline** when it does not answer, or when the agent stops reporting it for 3 minutes. If the agent itself goes silent, the page shows
 every device as offline after 3 minutes, but only the site-level "agent silent" alert is raised (not one alert per device), since the cause is the agent or the site's power or link, not the devices.
 Samples are kept 7 days, devices not seen for 30 days are removed.
+
+## Remote access to the site PC
+
+The site PC sits behind the customer's router with no public address, so nothing on the internet can open a
+connection *to* it. It has to dial out and keep that connection open. **Tailscale** is the least work: it needs no
+port forwarding and no router change, and it also gives the site PC a stable private address and name.
+
+This is a **one-time on-site step**. Do it while you are on the same network as the site PC (or at its keyboard),
+because the first sign-in has to be approved in a browser.
+
+1. Install and join the tailnet:
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sh
+   sudo tailscale up --ssh --hostname=site2-pc
+   ```
+   Open the printed `https://login.tailscale.com/...` link on any device, sign in, and approve the machine.
+   `--ssh` lets you log in as the normal site user from any device in the tailnet; it does not expose the PC to the
+   public internet and it does not grant root.
+2. Check the address and name:
+   ```bash
+   tailscale status
+   tailscale ip -4
+   ```
+3. In the Tailscale admin console, open **Machines**, select the site PC, and **disable key expiry**. Otherwise the
+   machine drops off the tailnet when its key expires and someone has to sign in on site again.
+4. Install Tailscale on your laptop or phone, sign in to the same tailnet, then:
+   ```bash
+   ssh waste2light@site2-pc        # Tailscale SSH
+   # or, with the normal SSH key:
+   ssh -i ~/.ssh/wifi-bms-vps waste2light@100.x.y.z
+   ```
+   From there the router and access points are reachable on `192.168.88.0/24` as usual.
+
+Notes:
+
+- The site PC must stay powered and online. Its internet link is the single point of failure for remote access;
+  a wired uplink is much more reliable than the mini-PC's Wi-Fi.
+- Tailscale SSH as `waste2light` still asks for the sudo password for system changes. Keep it that way; do not add
+  the site PC to the tailnet as root or with a passwordless sudo rule just for convenience.
+- Restrict the tailnet with an ACL if more people join it: allow only your own devices to reach the site PC.
+- If a third-party service is not acceptable, the same idea can be built with a reverse SSH tunnel to the VPS
+  (`autossh` plus a systemd unit, `GatewayPorts` on the VPS). It is more moving parts for the same result.

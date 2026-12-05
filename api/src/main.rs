@@ -51,6 +51,7 @@ async fn main() {
         master_key: MasterKey::from_hex(&env("PLATFORM_MASTER_KEY")).expect("valid PLATFORM_MASTER_KEY"),
         config: Config {
             public_base_url: env("PUBLIC_BASE_URL").trim_end_matches('/').to_string(),
+            hotspot_login_url: std::env::var("HOTSPOT_LOGIN_URL").unwrap_or_else(|_| "http://10.10.0.1/login".into()),
             fallback_email_domain: std::env::var("FALLBACK_EMAIL_DOMAIN").unwrap_or_else(|_| "guest.invalid".into()),
             trust_proxy: std::env::var("TRUST_PROXY").map(|v| v == "1" || v == "true").unwrap_or(false),
             require_2fa: std::env::var("REQUIRE_2FA").map(|v| !(v == "0" || v == "false")).unwrap_or(true),

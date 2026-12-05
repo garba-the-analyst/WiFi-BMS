@@ -1,6 +1,11 @@
 // The one place the app talks to the server. Everything is under /v1 on the same host.
 
-let cfg = { tenant: '', site: '', brand: 'Wi-Fi', hotspotHosts: [] }
+let cfg = { 
+  tenant: '', 
+  site: '', 
+  brand: 'Wi-Fi', 
+  hotspotHosts: [] 
+}
 export const config = () => cfg
 export async function loadConfig() {
   const r = await fetch('/config.json', { cache: 'no-store' })
@@ -67,6 +72,7 @@ const t = () => `/v1/t/${cfg.tenant}`
 // ---- Customers -------------------------------------------------------------
 export const portal = {
   plans: (site = cfg.site) => call('GET', `${t()}/sites/${site}/plans`),
+  usage: (site, username, mac) => call('GET', `${t()}/sites/${site}/usage?` + new URLSearchParams({ username, mac })),
   order: (body) => call('POST', `${t()}/orders`, { body }),
   orderStatus: (ref) => call('GET', `${t()}/orders/${encodeURIComponent(ref)}`),
   connect: (body) => call('POST', `${t()}/connect`, { body }),

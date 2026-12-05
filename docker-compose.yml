@@ -36,6 +36,8 @@ services:
       DATABASE_URL: postgres://platform_login:${APP_DB_PASSWORD}@db:5432/wifibms
       PLATFORM_MASTER_KEY: ${PLATFORM_MASTER_KEY:?64 hex characters}
       PUBLIC_BASE_URL: https://${PUBLIC_HOST}
+      # DHCP option 114 sends phones here; the router's login page then adds the MAC.
+      HOTSPOT_LOGIN_URL: ${HOTSPOT_LOGIN_URL:-http://10.10.0.1/login}
       FALLBACK_EMAIL_DOMAIN: ${PUBLIC_HOST}
       CORS_ORIGINS: https://${PUBLIC_HOST}
       TRUST_PROXY: "1"
