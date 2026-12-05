@@ -239,6 +239,32 @@ whether the portal domain has hits (`/ip hotspot walled-garden print`). If the
 portal is reachable before login, it is working; if not, add the portal domain
 to the walled garden.
 
+## 10. Turn on per-request logs
+
+FreeRADIUS ships with `auth = no`, so `/var/log/freeradius/radius.log` stays
+empty even while logins work. Enable one line per request with:
+
+```bash
+sudo ~/Documents/Wifi-BMS/deploy/enable-radius-logging.sh
+```
+
+It sets `auth = yes` inside the `log { }` block, keeps `auth_badpass` and
+`auth_goodpass` off (never log the password), adds `detail` to the
+`accounting { }` block for Start/Interim/Stop files, validates with
+`freeradius -XC`, and restarts the service. Then:
+
+```bash
+sudo tail -f /var/log/freeradius/radius.log
+sudo tail -f /var/log/freeradius/radacct/192.168.88.1/detail-*
+```
+
+An `Access-Request` / `Login OK` / `Access-Accept` sequence confirms the
+router reached FreeRADIUS and the agent accepted the ticket. If the request
+never appears, the problem is between the router and port 1812, not the agent.
+
+The script backs up `radiusd.conf` and `sites-enabled/default` first. To undo,
+restore the `.bak.<timestamp>` copies and `sudo systemctl restart freeradius`.
+
 ---
 
 ## Quick triage checklist
