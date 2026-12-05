@@ -24,8 +24,8 @@ use crate::codes::{new_order_reference, normalise_code};
 use crate::db::{audit, load_plan_for_site, tenant_id_by_slug, tenant_tx};
 use crate::entitlements_db::{grant, load_for_update, now_secs, save, Subject};
 use crate::error::{AppError, Result};
+use crate::gateways::{open_payment, PaymentIntent};
 use crate::orders::{normalise_phone, payer_email};
-use crate::paystack::InitializeRequest;
 use crate::radius::{create_ticket, ConnectRequest, Ticket};
 use crate::AppState;
 
@@ -417,7 +417,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
     let t = sqlx::query("SELECT payment_mode, paystack_subaccount FROM tenants WHERE id = $1").bind(tenant).fetch_one(&mut *tx).await?;
     let mode: String = t.try_get("payment_mode")?;
     let sub: Option<String> = t.try_get("paystack_subaccount")?;
-    let secret = st.load_paystack_secret(&mut tx, tenant).await?;
+    let active = st.load_active_gateways(&mut tx, tenant).await?;
     audit(
         &mut tx,
         tenant,
@@ -432,22 +432,34 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
 
     let em = payer_email(email.as_deref(), &phone, &st.config.fallback_email_domain);
     let callback = format!("{}/member/wallet?ref={}", st.config.public_base_url, reference);
-    let init = st
-        .gateway
-        .initialize(InitializeRequest {
-            secret: &secret,
+    let init = open_payment(
+        st,
+        tenant,
+        &active,
+        &PaymentIntent {
             reference: &reference,
             amount_kobo: req.amount_kobo,
             currency: "NGN",
             email: &em,
             callback_url: Some(&callback),
-            subaccount: if mode == "subaccount" { sub.as_deref() } else { None },
+            paystack_subaccount: if mode == "subaccount" { sub.as_deref() } else { None },
             metadata: json!({ "order_id": order_id, "purpose": "topup" }),
-        })
-        .await;
+        },
+    )
+    .await;
     let mut tx = tenant_tx(&st.pool, tenant).await?;
     let status = if init.is_ok() { "pending" } else { "failed" };
-    sqlx::query("UPDATE orders SET status = $2::order_status WHERE id = $1 AND status = 'created'").bind(order_id).bind(status).execute(&mut *tx).await?;
+    let (gw_name, gw_ref) = match &init {
+        Ok(o) => (Some(o.provider.clone()), o.gateway_ref.clone()),
+        Err(_) => (None, None),
+    };
+    sqlx::query("UPDATE orders SET status = $2::order_status, gateway = $3, gateway_ref = $4 WHERE id = $1 AND status = 'created'")
+        .bind(order_id)
+        .bind(status)
+        .bind(gw_name)
+        .bind(gw_ref)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     let i = init?;
     Ok(json!({ "reference": reference, "authorization_url": i.authorization_url, "amount_kobo": req.amount_kobo }))

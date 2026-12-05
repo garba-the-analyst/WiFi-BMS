@@ -58,6 +58,11 @@ async fn main() {
                 std::process::exit(2);
             }
         };
+        if let (Some(ros), false) = (dev.routeros.clone(), dev.routeros.as_ref().map(|r| r.no_live).unwrap_or(true)) {
+            // Live speed for the admin Live view (read-only, own task, cannot affect logins).
+            let central: Arc<dyn site_agent::central::Central> = Arc::new(HttpCentral::new(&cfg.central_url, &cfg.node_token));
+            tokio::spawn(site_agent::live::run(central, ros));
+        }
         if let (Some(ros), false) = (dev.routeros.clone(), dev.no_flows) {
             tracing::info!("traffic logging on (who talked to what, bytes only)");
             let a = agent.clone();

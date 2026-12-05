@@ -25,7 +25,8 @@
     "name": "MikroTik router",
     "url": "https://192.168.88.1",
     "user": "agent",
-    "pass": "change-me"
+    "pass": "change-me",
+    "live_interface": "ether1"
   },
 
   "omada": {

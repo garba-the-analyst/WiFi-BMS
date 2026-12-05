@@ -19,8 +19,8 @@
 
 use std::sync::Arc;
 
+use platform_api::gateways::MultiGateway;
 use platform_api::http::router;
-use platform_api::paystack::PaystackHttp;
 use platform_api::secrets::MasterKey;
 use platform_api::{AppState, Config};
 use sqlx::postgres::PgPoolOptions;
@@ -47,7 +47,7 @@ async fn main() {
     };
     let state = AppState {
         pool,
-        gateway: Arc::new(PaystackHttp::new()),
+        gateway: Arc::new(MultiGateway::new()),
         master_key: MasterKey::from_hex(&env("PLATFORM_MASTER_KEY")).expect("valid PLATFORM_MASTER_KEY"),
         config: Config {
             public_base_url: env("PUBLIC_BASE_URL").trim_end_matches('/').to_string(),

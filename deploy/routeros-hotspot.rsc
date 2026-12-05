@@ -8,3 +8,8 @@
 /ip hotspot walled-garden add dst-host=*.paystack.com
 /ip hotspot walled-garden add dst-host=*.paystack.co
 # Enable REST for DHCP hints (optional): /ip service enable www-ssl
+
+# FastTrack makes packets skip the hotspot counters AND the speed-limit queues, so per-customer usage is
+# badly under-counted and plans are not enforced (docs/troubleshooting.md section 11). Reversible:
+#   /ip firewall filter enable [find action=fasttrack-connection]
+/ip firewall filter disable [find action=fasttrack-connection]

@@ -43,6 +43,14 @@ pub trait Central: Send + Sync {
     async fn flows(&self, _flows: &[crate::flows::FlowReport]) -> Result<(), CentralError> {
         Ok(())
     }
+    /// Live speed samples for the admin Live view. Perishable: never queued, never retried.
+    async fn live(&self, _samples: &[crate::live::LiveSample]) -> Result<(), CentralError> {
+        Ok(())
+    }
+    /// Absolute byte counters of the WAN port. Cumulative, so a failed send loses nothing: the next one carries it.
+    async fn wan(&self, _iface: &str, _rx_bytes: u64, _tx_bytes: u64) -> Result<(), CentralError> {
+        Ok(())
+    }
 }
 
 pub struct HttpCentral {
@@ -105,6 +113,22 @@ impl Central for HttpCentral {
 
     async fn flows(&self, flows: &[crate::flows::FlowReport]) -> Result<(), CentralError> {
         let _: serde_json::Value = self.post("/v1/node/flows", &serde_json::json!({ "flows": flows })).await?;
+        Ok(())
+    }
+
+    async fn live(&self, samples: &[crate::live::LiveSample]) -> Result<(), CentralError> {
+        // A live reading is worthless a few seconds late, so a slow answer is abandoned rather than awaited.
+        match tokio::time::timeout(Duration::from_secs(2), self.post::<_, serde_json::Value>("/v1/node/live", &serde_json::json!({ "samples": samples }))).await
+        {
+            Ok(r) => r.map(|_| ()),
+            Err(_) => Err(CentralError::Unreachable("live push timed out".into())),
+        }
+    }
+
+    async fn wan(&self, iface: &str, rx_bytes: u64, tx_bytes: u64) -> Result<(), CentralError> {
+        let clamp = |v: u64| v.min(i64::MAX as u64) as i64;
+        let _: serde_json::Value =
+            self.post("/v1/node/wan", &serde_json::json!({ "iface": iface, "rx_bytes": clamp(rx_bytes), "tx_bytes": clamp(tx_bytes) })).await?;
         Ok(())
     }
 }

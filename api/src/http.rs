@@ -6,7 +6,7 @@
 //! | GET    | `/v1/t/:tenant/sites/:site/plans`           | portal                |
 //! | POST   | `/v1/t/:tenant/orders`                      | portal                |
 //! | GET    | `/v1/t/:tenant/orders/:reference`           | portal (polls status) |
-//! | POST   | `/v1/t/:tenant/webhooks/paystack`           | Paystack              |
+//! | POST   | `/v1/t/:tenant/webhooks/:provider`          | Paystack, Bachs, Flutterwave, Monnify |
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -19,10 +19,10 @@ use uuid::Uuid;
 use crate::admin;
 use crate::db::{audit, list_plans_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
-use crate::fulfil::{fulfil_payment, Fulfilment};
+use crate::fulfil::{fulfil_payment, fulfil_payment_from, Fulfilment};
 use crate::member;
 use crate::orders::{create_order, order_status, CreateOrder, CreatedOrder, OrderStatus};
-use crate::paystack::{signature_is_valid, WebhookEvent};
+use crate::paystack::{signature_is_valid, VerifiedTransaction, VerifyHint, WebhookAction, WebhookEvent};
 use crate::radius::{self, AccountingReply, AccountingRequest, AuthorizeReply, AuthorizeRequest, ConnectRequest, Ticket};
 use crate::refunds;
 use crate::AppState;
@@ -39,7 +39,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/t/:tenant/admin/devices/:id/identity", axum::routing::put(a_device_identity))
         .route("/v1/t/:tenant/orders", post(new_order))
         .route("/v1/t/:tenant/orders/:reference", get(get_order))
-        .route("/v1/t/:tenant/webhooks/paystack", post(paystack_webhook))
+        .route("/v1/t/:tenant/webhooks/:provider", post(provider_webhook))
         .route("/v1/t/:tenant/connect", post(connect_guest))
         .route("/v1/t/:tenant/members/register", post(m_register))
         .route("/v1/t/:tenant/members/login", post(m_login))
@@ -104,7 +104,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/t/:tenant/admin/audit/verify", get(a_audit_verify))
         .route("/v1/t/:tenant/admin/audit.csv", get(a_audit_csv))
         .route("/v1/t/:tenant/admin/secrets/paystack", axum::routing::put(a_paystack_key))
+        .route("/v1/t/:tenant/admin/gateways", get(a_gateways))
+        .route("/v1/t/:tenant/admin/gateways/:provider", axum::routing::put(a_gateway_set))
+        .route("/v1/t/:tenant/admin/gateways/:provider/test", post(a_gateway_test))
+        .route("/v1/t/:tenant/admin/gateway-routing", axum::routing::put(a_gateway_routing))
         .route("/v1/node/metrics", post(node_metrics))
+        .route("/v1/node/live", post(node_live).layer(DefaultBodyLimit::max(4 * 1024)))
+        .route("/v1/node/wan", post(node_wan).layer(DefaultBodyLimit::max(1024)))
+        .route("/v1/t/:tenant/admin/live", get(a_live))
         .route("/v1/t/:tenant/orders/:reference/refund", get(refund_status).post(refund_request))
         .route("/v1/t/:tenant/admin/orders", get(a_orders))
         .route("/v1/t/:tenant/admin/orders/:id/refund", post(a_refund_execute))
@@ -174,9 +181,92 @@ async fn get_order(State(st): State<AppState>, Path((tenant, reference)): Path<(
     Ok(Json(order_status(&st, &tenant, &reference).await?))
 }
 
-/// Paystack calls this. We answer 200 only when the event is handled (or safely
-/// ignorable), so Paystack keeps retrying while we are unable to verify it.
-async fn paystack_webhook(State(st): State<AppState>, Path(tenant_slug): Path<String>, headers: HeaderMap, body: Bytes) -> Result<Json<Fulfilment>> {
+/// A payment provider calls this. We answer 200 only when the event is handled (or safely
+/// ignorable), so the provider keeps retrying while we are unable to verify it.
+/// `:provider` is `paystack`, `bachs`, `flutterwave` or `monnify`; each is configured with its own
+/// URL in that provider's dashboard.
+async fn provider_webhook(
+    State(st): State<AppState>,
+    Path((tenant_slug, provider)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Fulfilment>> {
+    if !crate::gateways::is_provider(&provider) {
+        return Err(AppError::NotFound);
+    }
+    if provider == "paystack" {
+        return paystack_webhook(st, tenant_slug, headers, body).await;
+    }
+    let tenant = tenant_id_by_slug(&st.pool, &tenant_slug).await?;
+    let mut tx = tenant_tx(&st.pool, tenant).await?;
+    let creds = st.load_gateway_creds(&mut tx, tenant, &provider).await?;
+
+    // 1. Signature over the RAW bytes, before anything is parsed or trusted.
+    let action = match st.gateway.parse_webhook(&creds, &headers, &body) {
+        Ok(a) => a,
+        Err(AppError::Unauthorised) => {
+            audit(
+                &mut tx,
+                tenant,
+                "system",
+                None,
+                "payment.webhook_rejected",
+                None,
+                serde_json::json!({ "provider": provider, "reason": "bad_signature", "bytes": body.len(), "digest": crate::gateways::body_digest(&body) }),
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(AppError::Unauthorised);
+        }
+        Err(e) => return Err(e),
+    };
+
+    // 2. Only collected money matters. Everything else is acknowledged and dropped.
+    let (reference, charge_id) = match action {
+        WebhookAction::Ignore { event } => {
+            tx.commit().await?;
+            return Ok(Json(Fulfilment::NotSuccessful { status: event }));
+        }
+        WebhookAction::Paid { reference, charge_id } => (reference, charge_id),
+    };
+
+    // 3. Which provider opened this order's payment, and what is its checkout id there?
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT gateway, gateway_ref FROM orders WHERE reference = $1").bind(&reference).fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    let Some((opened_by, session_id)) = row else {
+        // Not an order of ours (or of this establishment). Acknowledge so the provider stops retrying.
+        return Ok(Json(Fulfilment::UnknownReference));
+    };
+    let opened_by = opened_by.unwrap_or_else(|| "paystack".into());
+    if opened_by != provider {
+        // Let fulfilment record the evidence and answer (it is idempotent for repeats).
+        let fake = VerifiedTransaction {
+            id: charge_id.clone().unwrap_or_else(|| reference.clone()),
+            reference: reference.clone(),
+            status: "unverified".into(),
+            amount_kobo: 0,
+            currency: "XXX".into(),
+            channel: None,
+            fees_kobo: 0,
+            raw: serde_json::json!({ "note": "notification from a provider that did not open this order; not verified" }),
+        };
+        return Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &fake).await?));
+    }
+
+    // 4. Never trust the notification's numbers. Ask the provider.
+    let hint = VerifyHint { charge_id, session_id };
+    let verified = st.gateway.verify_with(&creds, &reference, &hint).await?;
+    if verified.reference != reference {
+        return Err(AppError::BadRequest("gateway answered for a different reference".into()));
+    }
+
+    // 5. Grant access, once.
+    Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &verified).await?))
+}
+
+/// Paystack's notification. Unchanged behaviour: HMAC-SHA512 of the raw body, then Verify Transaction.
+async fn paystack_webhook(st: AppState, tenant_slug: String, headers: HeaderMap, body: Bytes) -> Result<Json<Fulfilment>> {
     let tenant = tenant_id_by_slug(&st.pool, &tenant_slug).await?;
 
     let mut tx = tenant_tx(&st.pool, tenant).await?;
@@ -441,8 +531,38 @@ async fn a_audit_verify(State(st): State<AppState>, Path(t): Tenant, h: HeaderMa
 async fn a_audit_csv(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> Result<axum::response::Response> {
     admin::audit_csv(&st, &t, &h, q.from).await
 }
+async fn a_gateways(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap) -> J {
+    Ok(Json(crate::gateways::settings::list(&st, &t, &h).await?))
+}
+async fn a_gateway_set(
+    State(st): State<AppState>,
+    Path((t, provider)): Path<(String, String)>,
+    h: HeaderMap,
+    Json(b): Json<crate::gateways::settings::SetGateway>,
+) -> J {
+    Ok(Json(crate::gateways::settings::set(&st, &t, &h, &provider, b).await?))
+}
+async fn a_gateway_test(State(st): State<AppState>, Path((t, provider)): Path<(String, String)>, h: HeaderMap) -> J {
+    Ok(Json(crate::gateways::settings::test(&st, &t, &h, &provider).await?))
+}
+#[derive(serde::Deserialize)]
+struct RoutingBody {
+    routing: String,
+}
+async fn a_gateway_routing(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<RoutingBody>) -> J {
+    Ok(Json(crate::gateways::settings::set_routing(&st, &t, &h, &b.routing).await?))
+}
 async fn a_paystack_key(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<admin::PaystackKey>) -> J {
     Ok(Json(admin::set_paystack_key(&st, &t, &h, b).await?))
+}
+async fn node_live(State(st): State<AppState>, h: HeaderMap, Json(b): Json<crate::live::LiveIn>) -> J {
+    Ok(Json(crate::live::ingest_live(&st, &h, b).await?))
+}
+async fn node_wan(State(st): State<AppState>, h: HeaderMap, Json(b): Json<crate::live::WanIn>) -> J {
+    Ok(Json(crate::live::ingest_wan(&st, &h, b).await?))
+}
+async fn a_live(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> axum::response::Response {
+    crate::live::upgrade(st, t, h, ws).await
 }
 async fn node_metrics(State(st): State<AppState>, h: HeaderMap, Json(b): Json<admin::MetricsIn>) -> J {
     Ok(Json(admin::node_metrics(&st, &h, b).await?))

@@ -18,6 +18,7 @@ const routes = [
     children: [
       // `perm` is the permission the server will ask for. Pages a role cannot use are not shown.
       { path: '', component: () => import('./views/admin/Overview.vue'), meta: { perm: 'dashboard' } },
+      { path: 'live', component: () => import('./views/admin/Live.vue'), meta: { perm: 'dashboard' } },
       { path: 'analytics', component: () => import('./views/admin/Analytics.vue'), meta: { perm: 'dashboard' } },
       { path: 'customers', component: () => import('./views/admin/Customers.vue'), meta: { perm: 'customers' } },
       { path: 'customers/:id', component: () => import('./views/admin/CustomerDetail.vue'), props: true, meta: { perm: 'customers' } },
@@ -33,6 +34,7 @@ const routes = [
       { path: 'network', component: () => import('./views/admin/Network.vue'), meta: { perm: 'dashboard' } },
       { path: 'security', component: () => import('./views/admin/Security.vue'), meta: { perm: 'dashboard' } },
       { path: 'audit', component: () => import('./views/admin/Audit.vue'), meta: { perm: 'activity' } },
+      { path: 'gateways', component: () => import('./views/admin/Gateways.vue'), meta: { perm: 'secrets' } },
       { path: 'settings', component: () => import('./views/admin/Settings.vue') },
     ],
   },

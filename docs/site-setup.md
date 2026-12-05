@@ -13,6 +13,8 @@ The agent does not yet send TTL/connection observations, so tether detection cur
 ## Device monitoring (the Devices page)
 
 > With the `routeros` source set up, the agent also records *who talked to what, and how many bytes* (the admin **Traffic** page): see `docs/multi-site.md`. Add `"no_flows": true` at the top level of `devices.json` to turn that off.
+>
+> The same `routeros` source feeds the admin **Live** page: the agent reads the internet port's byte counters about twice a second (`"live_interface"`, default `ether1`) and reports exact link totals every 15 s. `"no_live": true` inside `routeros` turns it off. If customer usage looks far too low, see `docs/troubleshooting.md` section 11 (FastTrack).
 
 **What you get.** Admin → **Devices** lists every CPE radio, access point and the router, each with a status
 (online / needs attention / offline), signal strength, link quality, CPU, memory, load, latency, and the customers connected

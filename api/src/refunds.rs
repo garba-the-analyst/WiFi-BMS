@@ -297,11 +297,29 @@ async fn run(st: &AppState, a: &crate::admin::AdminCtx, order_id: Uuid, note: Op
             .execute(&mut *tx)
             .await?;
         }
-        let secret = st.load_paystack_secret(&mut tx, a.tenant).await?;
+        // Refund through the provider that actually took the money (`orders.paid_with`).
+        // Paystack refunds by our reference; the others by their own transaction id, which we stored with the payment.
+        let provider: String = if crate::gateways::is_provider(&paid_with) { paid_with.clone() } else { "paystack".into() };
+        let secret = st.load_gateway_creds(&mut tx, a.tenant, &provider).await?;
+        let target: String = if provider == "paystack" {
+            reference.clone()
+        } else {
+            sqlx::query_scalar("SELECT provider_event_id FROM payments WHERE order_id = $1 AND provider = $2 ORDER BY received_at DESC LIMIT 1")
+                .bind(order_id)
+                .bind(&provider)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| AppError::BadRequest(format!("no {} payment is on record for this order", crate::gateways::label(&provider))))?
+        };
         // Network call while holding the order lock: a deliberate trade, so a double click cannot double-refund.
-        let r = st.gateway.refund(&secret, &reference, amount, note.unwrap_or("Refund")).await?;
+        let r = st.gateway.refund(&secret, &target, amount, note.unwrap_or("Refund")).await?;
         provider_ref = Some(r.provider_ref);
-        method = "paystack";
+        method = match provider.as_str() {
+            "bachs" => "bachs",
+            "flutterwave" => "flutterwave",
+            "monnify" => "monnify",
+            _ => "paystack",
+        };
     }
 
     // Whatever the order produced stops working now.

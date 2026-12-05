@@ -151,6 +151,12 @@ impl AdminCtx {
 /// may only use `Perm::SelfService` endpoints (which include setting it up).
 pub async fn authenticate(st: &AppState, tenant_slug: &str, headers: &HeaderMap, perm: Perm) -> Result<AdminCtx> {
     let token = bearer(headers).ok_or(AppError::Unauthorised)?;
+    authenticate_token(st, tenant_slug, token, perm).await
+}
+
+/// Same check for a token that did not arrive in an `Authorization` header (a WebSocket sends it as its
+/// first message, so it never appears in a URL or a proxy log).
+pub async fn authenticate_token(st: &AppState, tenant_slug: &str, token: &str, perm: Perm) -> Result<AdminCtx> {
     if !token.starts_with("at_") {
         return Err(AppError::Unauthorised);
     }
@@ -255,13 +261,16 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
     let v: Value = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object(
            'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
-           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with = 'paystack' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
+           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with IN ('paystack','bachs','flutterwave','monnify') AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
            'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}),
            'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'{so}),
            'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'{so}),
            'new_members',     (SELECT count(*) FROM accounts WHERE created_at > now() - interval '{interval}'),
            'bytes_in',        COALESCE((SELECT sum(bytes_in) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
            'bytes_out',       COALESCE((SELECT sum(bytes_out) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
+           'wan_rx_bytes',    COALESCE((SELECT sum(rx_bytes) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}), 0),
+           'wan_tx_bytes',    COALESCE((SELECT sum(tx_bytes) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}), 0),
+           'wan_since',       (SELECT min(bucket) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}),
            'tether_flags',    (SELECT count(*) FROM tethering_flags WHERE ts > now() - interval '{interval}'),
            'wallet_float_kobo', COALESCE((SELECT sum(amount_kobo) FROM wallet_ledger), 0)
          )"
@@ -289,12 +298,23 @@ pub async fn analytics(st: &AppState, tenant: &str, h: &HeaderMap, what: &str, r
                FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}
               GROUP BY 1 ORDER BY 1"
         ),
+        // `bytes_in`/`bytes_out` are what customers' sessions were counted for (in = uploaded, out = downloaded).
+        // `wan_rx`/`wan_tx` are measured on the router's internet port itself: exact, nothing can bypass them.
         "traffic" => format!(
-            "SELECT date_trunc('{bucket}', started_at AT TIME ZONE '{tz}') AS bucket,
-                    sum(bytes_in)::bigint AS bytes_in, sum(bytes_out)::bigint AS bytes_out,
-                    sum(active_seconds)::bigint AS active_seconds, count(*) AS sessions
-               FROM sessions WHERE started_at > now() - interval '{interval}'{so}
-              GROUP BY 1 ORDER BY 1"
+            "WITH s AS (
+               SELECT date_trunc('{bucket}', started_at AT TIME ZONE '{tz}') AS bucket,
+                      sum(bytes_in)::bigint AS bytes_in, sum(bytes_out)::bigint AS bytes_out,
+                      sum(active_seconds)::bigint AS active_seconds, count(*) AS sessions
+                 FROM sessions WHERE started_at > now() - interval '{interval}'{so} GROUP BY 1),
+             w AS (
+               SELECT date_trunc('{bucket}', bucket AT TIME ZONE '{tz}') AS bucket,
+                      sum(rx_bytes)::bigint AS wan_rx, sum(tx_bytes)::bigint AS wan_tx
+                 FROM wan_usage WHERE bucket > now() - interval '{interval}'{so} GROUP BY 1)
+             SELECT COALESCE(s.bucket, w.bucket) AS bucket,
+                    COALESCE(s.bytes_in, 0) AS bytes_in, COALESCE(s.bytes_out, 0) AS bytes_out,
+                    COALESCE(s.active_seconds, 0) AS active_seconds, COALESCE(s.sessions, 0) AS sessions,
+                    w.wan_rx, w.wan_tx
+               FROM s FULL JOIN w ON s.bucket = w.bucket ORDER BY 1"
         ),
         "devices" => format!(
             "SELECT COALESCE(d.os_family, 'Unknown') AS os, COALESCE(d.device_class, 'unknown') AS class, count(DISTINCT d.id) AS devices

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::codes::new_order_reference;
 use crate::db::{audit, load_plan_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
-use crate::paystack::InitializeRequest;
+use crate::gateways::{open_payment, PaymentIntent};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -99,7 +99,7 @@ pub async fn create_order(state: &AppState, tenant_slug: &str, req: CreateOrder)
     let t = sqlx::query("SELECT payment_mode, paystack_subaccount FROM tenants WHERE id = $1").bind(tenant).fetch_one(&mut *tx).await?;
     let mode: String = t.try_get("payment_mode")?;
     let subaccount: Option<String> = t.try_get("paystack_subaccount")?;
-    let secret = state.load_paystack_secret(&mut tx, tenant).await?;
+    let active = state.load_active_gateways(&mut tx, tenant).await?;
 
     audit(
         &mut tx,
@@ -113,28 +113,35 @@ pub async fn create_order(state: &AppState, tenant_slug: &str, req: CreateOrder)
     .await?;
     tx.commit().await?;
 
-    // 2. Open the payment with Paystack. No database transaction is held open
-    //    during this network call.
+    // 2. Open the payment with the first provider that accepts it (priority order, automatic fall-back).
+    //    No database transaction is held open during these network calls.
     let email = payer_email(req.email.as_deref(), &phone, &state.config.fallback_email_domain);
     let callback = format!("{}/order/{}", state.config.public_base_url, reference);
-    let init = state
-        .gateway
-        .initialize(InitializeRequest {
-            secret: &secret,
+    let init = open_payment(
+        state,
+        tenant,
+        &active,
+        &PaymentIntent {
             reference: &reference,
             amount_kobo: plan.price_kobo,
             currency: "NGN",
             email: &email,
             callback_url: Some(&callback),
-            subaccount: if mode == "subaccount" { subaccount.as_deref() } else { None },
+            paystack_subaccount: if mode == "subaccount" { subaccount.as_deref() } else { None },
             metadata: serde_json::json!({ "order_id": order_id, "plan": plan.name, "site": req.site }),
-        })
-        .await;
+        },
+    )
+    .await;
 
     let mut tx = tenant_tx(&state.pool, tenant).await?;
     match init {
         Ok(i) => {
-            sqlx::query("UPDATE orders SET status = 'pending' WHERE id = $1 AND status = 'created'").bind(order_id).execute(&mut *tx).await?;
+            sqlx::query("UPDATE orders SET status = 'pending', gateway = $2, gateway_ref = $3 WHERE id = $1 AND status = 'created'")
+                .bind(order_id)
+                .bind(&i.provider)
+                .bind(&i.gateway_ref)
+                .execute(&mut *tx)
+                .await?;
             tx.commit().await?;
             Ok(CreatedOrder { reference, authorization_url: i.authorization_url, amount_kobo: plan.price_kobo })
         }

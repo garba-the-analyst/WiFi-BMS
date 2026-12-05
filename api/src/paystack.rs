@@ -94,8 +94,37 @@ pub struct InitializeRequest<'a> {
     pub metadata: serde_json::Value,
 }
 
+/// A payment the provider opened for us: where to send the customer, and the
+/// provider's own id for it (when it has one) so we can verify it later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedPayment {
+    pub authorization_url: String,
+    /// Bachs `checkout_id`, Monnify `transactionReference`; `None` for Paystack and Flutterwave.
+    pub gateway_ref: Option<String>,
+}
+
+/// What a signed provider notification told us, after its signature was checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebhookAction {
+    /// Not a successful collection (or not an event we act on). Acknowledge and drop.
+    Ignore { event: String },
+    /// The provider says our `reference` was paid. Never enough on its own:
+    /// the caller must verify with the provider's API before granting anything.
+    Paid { reference: String, charge_id: Option<String> },
+}
+
+/// Extra identifiers that help a provider find the payment when verifying.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VerifyHint {
+    /// The provider's id for the charge, taken from the (signed) notification.
+    pub charge_id: Option<String>,
+    /// The provider's id for the checkout, stored on the order when we opened it.
+    pub session_id: Option<String>,
+}
+
 /// Everything we need from a payment provider. A trait so tests run without
-/// the network.
+/// the network. The three methods after `refund` have defaults so a provider
+/// (or a test double) only implements what it supports.
 #[async_trait]
 pub trait Gateway: Send + Sync {
     async fn initialize(&self, req: InitializeRequest<'_>) -> Result<InitializedTransaction>;
@@ -103,6 +132,24 @@ pub trait Gateway: Send + Sync {
     /// Return money to the customer's original payment method.
     async fn refund(&self, _secret: &str, _reference: &str, _amount_kobo: i64, _note: &str) -> Result<RefundResult> {
         Err(gw("this gateway cannot refund"))
+    }
+    /// Like `initialize`, but also reports the provider's own checkout id.
+    async fn open_payment(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        let i = self.initialize(req).await?;
+        Ok(OpenedPayment { authorization_url: i.authorization_url, gateway_ref: None })
+    }
+    /// Like `verify`, with identifiers the notification and our order carry.
+    async fn verify_with(&self, secret: &str, reference: &str, _hint: &VerifyHint) -> Result<VerifiedTransaction> {
+        self.verify(secret, reference).await
+    }
+    /// A cheap authenticated call that proves the keys work. Returns a short note for the admin screen.
+    async fn check(&self, _secret: &str) -> Result<String> {
+        Err(gw("this gateway cannot be tested from here"))
+    }
+    /// Check a notification's signature over the RAW body and say what it means.
+    /// `Err(AppError::Unauthorised)` means the signature was wrong.
+    fn parse_webhook(&self, _secret: &str, _headers: &axum::http::HeaderMap, _body: &[u8]) -> Result<WebhookAction> {
+        Err(gw("this gateway has no webhook handler"))
     }
 }
 
@@ -136,7 +183,7 @@ impl Default for PaystackHttp {
     }
 }
 
-fn gw(e: impl std::fmt::Display) -> AppError {
+pub(crate) fn gw(e: impl std::fmt::Display) -> AppError {
     AppError::Gateway(e.to_string())
 }
 
@@ -180,6 +227,15 @@ impl Gateway for PaystackHttp {
             _ => reference.to_string(),
         };
         Ok(RefundResult { provider_ref: id, status: v["data"]["status"].as_str().unwrap_or("pending").to_string() })
+    }
+
+    async fn check(&self, secret: &str) -> Result<String> {
+        let resp = self.client.get(format!("{}/bank", self.base)).query(&[("perPage", "1")]).bearer_auth(secret).send().await.map_err(gw)?;
+        match resp.status().as_u16() {
+            200..=299 => Ok("Paystack accepted the key".into()),
+            401 | 403 => Err(gw("Paystack rejected the key")),
+            c => Err(gw(format!("Paystack answered {c}"))),
+        }
     }
 
     async fn verify(&self, secret: &str, reference: &str) -> Result<VerifiedTransaction> {

@@ -26,6 +26,7 @@ pub mod config;
 pub mod control;
 pub mod devices;
 pub mod flows;
+pub mod live;
 pub mod radius_map;
 pub mod server;
 pub mod service;
