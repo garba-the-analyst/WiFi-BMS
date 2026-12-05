@@ -170,6 +170,12 @@ pub struct RouterOsTarget {
     pub url: String,
     pub user: String,
     pub pass: String,
+    /// The router port facing the internet (Starlink), whose speed is shown live. Default `ether1`.
+    #[serde(default)]
+    pub live_interface: Option<String>,
+    /// Set `true` to stop the live speed feed (the router is otherwise asked for its byte counters about twice a second).
+    #[serde(default)]
+    pub no_live: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -902,7 +908,14 @@ mod tests {
         assert_eq!(parse_ros_duration("45s"), Some(45));
         assert_eq!(parse_ros_duration("3x"), None);
         assert_eq!(parse_ros_duration("12"), None);
-        let t = RouterOsTarget { name: "Hub router".into(), url: "https://192.168.88.1".into(), user: "u".into(), pass: "p".into() };
+        let t = RouterOsTarget {
+            name: "Hub router".into(),
+            url: "https://192.168.88.1".into(),
+            user: "u".into(),
+            pass: "p".into(),
+            live_interface: None,
+            no_live: false,
+        };
         let resource = json!({ "board-name": "RB5009UG+S+", "version": "7.15 (stable)", "uptime": "1d2h", "cpu-load": "7", "free-memory": "250000000", "total-memory": "1000000000" });
         let active = json!([
             { "mac-address": "AA:BB:CC:00:11:33", "address": "10.5.50.20", "user": "K7QM-2WXD", "uptime": "10m5s", "bytes-in": "1000", "bytes-out": "9000" },

@@ -42,16 +42,25 @@ pub enum Fulfilment {
     AmountMismatch,
     /// The order is in a state that cannot be fulfilled (for example cancelled).
     OrderNotPayable { status: String },
+    /// A provider other than the one that opened this order's payment says it was paid.
+    /// The customer was never sent there, so nothing is granted; the evidence is kept for review.
+    WrongGateway { expected: String, got: String },
 }
 
 /// Fulfil one verified transaction for `tenant`. Safe to call any number of
 /// times with the same transaction: only the first call grants access.
 pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTransaction) -> Result<Fulfilment> {
+    fulfil_payment_from(pool, tenant, "paystack", tx_data).await
+}
+
+/// Same, for a payment confirmed by `provider` (`paystack`, `bachs`, `flutterwave`, `monnify`).
+/// Orders opened before multi-gateway existed have no `gateway` and count as Paystack.
+pub async fn fulfil_payment_from(pool: &PgPool, tenant: Uuid, provider: &str, tx_data: &VerifiedTransaction) -> Result<Fulfilment> {
     let mut tx = tenant_tx(pool, tenant).await?;
 
     let order = sqlx::query(
         "SELECT id, plan_id, status::text AS status, amount_kobo, currency::text AS currency,
-                account_id, phone, site_id, purpose
+                account_id, phone, site_id, purpose, COALESCE(gateway, 'paystack') AS gateway
            FROM orders WHERE reference = $1 FOR UPDATE",
     )
     .bind(&tx_data.reference)
@@ -62,7 +71,7 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
         audit(
             &mut tx,
             tenant,
-            "paystack",
+            provider,
             None,
             "payment.unknown_reference",
             Some(("payment", &tx_data.id)),
@@ -81,6 +90,32 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
         tx.rollback().await?;
         return Ok(Fulfilment::AlreadyProcessed);
     }
+    let opened_by: String = order.try_get("gateway")?;
+    if opened_by != provider {
+        // A provider retries until it gets 200, so a repeat of the same notification must not insert again.
+        let seen: Option<i32> = sqlx::query_scalar("SELECT 1 FROM payments WHERE provider = $1 AND provider_event_id = $2 AND event_type = 'charge.success'")
+            .bind(provider)
+            .bind(&tx_data.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if seen.is_some() {
+            tx.rollback().await?;
+            return Ok(Fulfilment::WrongGateway { expected: opened_by, got: provider.to_string() });
+        }
+        insert_payment(&mut tx, tenant, order_id, provider, tx_data, false).await?;
+        audit(
+            &mut tx,
+            tenant,
+            provider,
+            None,
+            "payment.wrong_gateway",
+            Some(("order", &order_id_text)),
+            serde_json::json!({ "expected": opened_by, "got": provider, "gateway_transaction": tx_data.id, "amount_kobo": tx_data.amount_kobo }),
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(Fulfilment::WrongGateway { expected: opened_by, got: provider.to_string() });
+    }
     if !matches!(status.as_str(), "created" | "pending" | "expired") {
         tx.rollback().await?;
         return Ok(Fulfilment::OrderNotPayable { status });
@@ -94,12 +129,12 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
     let currency: String = order.try_get("currency")?;
     if amount != tx_data.amount_kobo || currency != tx_data.currency {
         // Money arrived but not the amount we asked for. Keep the evidence, hold access.
-        insert_payment(&mut tx, tenant, order_id, tx_data, false).await?;
+        insert_payment(&mut tx, tenant, order_id, provider, tx_data, false).await?;
         sqlx::query("UPDATE orders SET status = 'refund_flagged' WHERE id = $1").bind(order_id).execute(&mut *tx).await?;
         audit(
             &mut tx,
             tenant,
-            "paystack",
+            provider,
             None,
             "payment.amount_mismatch",
             Some(("order", &order_id_text)),
@@ -114,7 +149,7 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
         return Ok(Fulfilment::AmountMismatch);
     }
 
-    insert_payment(&mut tx, tenant, order_id, tx_data, true).await?;
+    insert_payment(&mut tx, tenant, order_id, provider, tx_data, true).await?;
 
     let account_id: Option<Uuid> = order.try_get("account_id")?;
     let purpose: String = order.try_get("purpose")?;
@@ -124,19 +159,24 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
         let account = account_id.ok_or_else(|| AppError::Internal("top-up order has no account".into()))?;
         sqlx::query(
             "INSERT INTO wallet_ledger (tenant_id, account_id, kind, amount_kobo, order_id, note)
-             VALUES ($1, $2, 'topup', $3, $4, 'Paystack top-up')",
+             VALUES ($1, $2, 'topup', $3, $4, $5)",
         )
         .bind(tenant)
         .bind(account)
         .bind(amount)
         .bind(order_id)
+        .bind(format!("{} top-up", crate::gateways::label(provider)))
         .execute(&mut *tx)
         .await?;
-        sqlx::query("UPDATE orders SET status = 'provisioned', paid_at = now() WHERE id = $1").bind(order_id).execute(&mut *tx).await?;
+        sqlx::query("UPDATE orders SET status = 'provisioned', paid_at = now(), paid_with = $2 WHERE id = $1")
+            .bind(order_id)
+            .bind(provider)
+            .execute(&mut *tx)
+            .await?;
         audit(
             &mut tx,
             tenant,
-            "paystack",
+            provider,
             None,
             "wallet.topup",
             Some(("order", &order_id_text)),
@@ -156,9 +196,10 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
         (Some(id), Some(code))
     };
 
-    sqlx::query("UPDATE orders SET status = 'paid', paid_at = now(), access_code_id = $2 WHERE id = $1")
+    sqlx::query("UPDATE orders SET status = 'paid', paid_at = now(), access_code_id = $2, paid_with = $3 WHERE id = $1")
         .bind(order_id)
         .bind(access_code_id)
+        .bind(provider)
         .execute(&mut *tx)
         .await?;
 
@@ -193,12 +234,12 @@ pub async fn fulfil_payment(pool: &PgPool, tenant: Uuid, tx_data: &VerifiedTrans
     Ok(Fulfilment::Provisioned { entitlement_id, access_code })
 }
 
-async fn insert_payment(conn: &mut sqlx::PgConnection, tenant: Uuid, order_id: Uuid, t: &VerifiedTransaction, verified: bool) -> Result<()> {
+async fn insert_payment(conn: &mut sqlx::PgConnection, tenant: Uuid, order_id: Uuid, provider: &str, t: &VerifiedTransaction, verified: bool) -> Result<()> {
     sqlx::query(
         "INSERT INTO payments
             (tenant_id, order_id, provider, provider_event_id, event_type, amount_kobo, fees_kobo,
              currency, channel, verified, raw_event)
-         VALUES ($1, $2, 'paystack', $3, 'charge.success', $4, $5, $6, $7, $8, $9)",
+         VALUES ($1, $2, $10, $3, 'charge.success', $4, $5, $6, $7, $8, $9)",
     )
     .bind(tenant)
     .bind(order_id)
@@ -209,6 +250,7 @@ async fn insert_payment(conn: &mut sqlx::PgConnection, tenant: Uuid, order_id: U
     .bind(&t.channel)
     .bind(verified)
     .bind(&t.raw)
+    .bind(provider)
     .execute(conn)
     .await?;
     Ok(())

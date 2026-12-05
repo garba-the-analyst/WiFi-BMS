@@ -369,6 +369,7 @@ pub async fn sweep(pool: &PgPool, tenant: Uuid) -> Result<()> {
     sqlx::query("DELETE FROM net_device_samples WHERE ts < now() - make_interval(days => $1)").bind(SAMPLE_DAYS).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM net_devices WHERE reported_at < now() - interval '30 days'").execute(&mut *tx).await?;
     crate::traffic::prune(&mut tx).await?;
+    crate::live::prune(&mut tx).await?;
     tx.commit().await?;
     for r in gone {
         let (name, kind, site): (String, String, String) = (r.try_get("name")?, r.try_get("kind")?, r.try_get("site")?);

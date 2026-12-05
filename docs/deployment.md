@@ -16,7 +16,7 @@ Requirements: a VPS (1 vCPU / 1 GB is enough to start), a domain pointing at it 
    (roles: `system_admin`, `ceo`, `admin`, `customer_rep`; the others are created in the **Staff** page).
 7. Sign in at `/admin`. You are asked to turn on 2-step verification first. Then add the Paystack key in Settings, create plans, and
    add your CEO and staff.
-8. In the Paystack dashboard set the webhook URL to `https://<host>/v1/t/mywifi/webhooks/paystack`.
+8. In each payment provider's dashboard set the webhook URL shown on **Payment gateways** (admin), e.g. `https://<host>/v1/t/mywifi/webhooks/paystack` (see `docs/payments.md`).
 9. Create a site key per site (Settings → Site agent keys) and follow `docs/site-setup.md`.
 
 ### Second establishment
@@ -52,7 +52,21 @@ Admin → **Devices** shows every CPE radio, access point and router with health
 Test a restore. The `audit_log` hash chain survives a restore; verify with `/admin/audit/verify`.
 
 ## Upgrades
-`git pull && docker compose build api && docker compose --profile tools run --rm migrate && docker compose up -d api`.
+```bash
+cd ~/wifi-bms && git pull
+docker compose build api caddy            # caddy rebuilds the web app (live graphs, gateways screen)
+docker compose --profile tools run --rm migrate   # applies 0009 (gateways) and 0010 (link totals); safe to re-run
+docker compose up -d api caddy
+curl -s https://<host>/healthz            # ok
+```
+Take a backup first (see Backups). Migrations only add tables and columns; nothing is dropped.
+After the upgrade: sign in, open **Payment gateways** (Paystack shows as before) and **Live**.
+Then update each site PC: `git pull`, rebuild and reinstall the site agent (`docs/site-setup.md`), `sudo systemctl restart site-agent`,
+and run `/ip firewall filter disable [find action=fasttrack-connection]` on the router if usage looked too low
+(`docs/troubleshooting.md` section 11). Roll back by checking out the previous commit and rebuilding; the new tables are ignored by old code.
+
+WebSockets: nothing to configure in Caddy. Cloudflare must have WebSockets on (default). The CSP in `deploy/Caddyfile`
+already allows `wss://$PUBLIC_HOST`.
 
 ## One host, one certificate
 

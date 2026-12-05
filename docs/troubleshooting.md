@@ -270,6 +270,109 @@ files automatically and does not restart. To undo manually, copy the
 
 ---
 
+## 11. Analytics shows far less data than customers used (FastTrack)
+
+**Symptom.** A phone downloaded 300+ MB of games; Analytics and the customer's session show about 3 MB. The
+Overview shows the red box "Customer usage looks too low", or "Measured at router" is many times larger than
+"Counted per customer".
+
+**Cause.** Usage per customer is the RADIUS accounting the router reports for each hotspot session
+(`Acct-Input-Octets` = what the customer **uploaded**, `Acct-Output-Octets` = what they **downloaded**; the
+platform adds the `Acct-*-Gigawords` part, see `radius::update`). If the router has a **FastTrack** rule
+(`/ip firewall filter` with `action=fasttrack-connection`, present in MikroTik's default firewall), packets of
+established connections skip the hotspot counters, connection tracking and queues, so they are never counted.
+Only the start of each connection is counted: a few MB for a 300 MB download.
+
+**Confirm (on the router, read-only).**
+
+```
+/ip firewall filter print where action=fasttrack-connection
+/interface print stats where name=ether1
+```
+
+If the first command lists a rule, FastTrack is on. `rx-byte` / `tx-byte` of the internet port (`ether1`) are
+exact whatever FastTrack does; compare them with the Overview. The platform already does this for you: the site
+agent reports those counters every 15 s (`/v1/node/wan`) and the Overview shows them as
+"Internet used (measured at the router, exact)".
+
+**Fix (makes per-customer counts and speed limits correct; reversible).**
+
+```
+/ip firewall filter disable [find action=fasttrack-connection]
+```
+
+Cost: the router's CPU does more work per packet. On a small router (hAP/RB951) check
+`/system resource print` while a download runs; if CPU stays near 100 %, keep FastTrack off for correctness and
+use a stronger router, or accept the exact link total instead of per-customer figures. To undo:
+`/ip firewall filter enable [find action=fasttrack-connection]`.
+
+**Also true with FastTrack on:** customers' speed plans (`Mikrotik-Rate-Limit`) are NOT enforced, because queues
+are skipped too. That is a second reason to disable it on a hotspot.
+
+**Avoid.** Never re-import MikroTik's default firewall onto a hotspot router without removing the FastTrack
+rule. `deploy/routeros-hotspot.rsc` disables it. Do not "fix" the numbers by adding the WAN total to sessions:
+the WAN total is the truth for the link; per-customer is the attribution. Keep both.
+
+**Reading the numbers.** Download = what customers pulled = WAN `rx` = sessions' `bytes_out`. Upload = WAN `tx` =
+sessions' `bytes_in`. The old screens had these two labels swapped; if you see Download and Upload reversed in a
+copy of the UI, it is out of date.
+
+## 12. Live graph: no data, "Reconnecting…", or "No data from the site"
+
+The Live page and the Overview chart read a WebSocket at `wss://<host>/v1/t/<tenant>/admin/live`. The site agent
+reads the router's internet port about twice a second and pushes batches to `/v1/node/live` once a second.
+
+| Badge | Meaning | Check |
+|---|---|---|
+| Live | readings arriving | nothing to do |
+| No data from the site | socket works, no readings for 6 s | the site PC / agent / router (below) |
+| Reconnecting… | the browser lost the socket | your internet; the VPS; Cloudflare |
+| Signed out | session expired or revoked | sign in again |
+
+**"No data from the site".** On the site PC:
+
+```bash
+sudo journalctl -u site-agent -n 80 --no-pager | grep -i "live speed\|link totals"
+```
+
+- `live speed: router not read (will keep trying)`: the REST login to the router fails. Check `devices.json`
+  (`url`, `user`, `pass`) and that `/ip service` has `www-ssl` (or `www`) enabled for the agent's address.
+- `the router has no interface with that name`: set `"live_interface": "ether1"` (your internet port) in the
+  router's entry in `devices.json`; restart the agent.
+- `live speed not delivered`: the agent cannot reach the VPS. Same checks as the metrics push (triage item 3).
+- To turn the feature off for a weak router: `"no_live": true`.
+
+**Load on a small router.** Reading the counters twice a second is light, but the agent slows itself down
+(up to once per 2 s) when the router answers slowly, so it never starves the hotspot. The browser still redraws
+every 500 ms. The chart shows a gap, never a zero, when nothing arrived.
+
+**"Reconnecting…" forever, but the rest of the admin works.** Something in front of the API drops WebSockets.
+- Caddy needs no setting (it proxies upgrades). Confirm the CSP in `deploy/Caddyfile` has
+  `connect-src 'self' wss://{$PUBLIC_HOST}`; the browser console says "violates Content Security Policy" otherwise.
+- Cloudflare: WebSockets must be on (Network tab; it is by default). Cloudflare closes sockets idle for ~100 s;
+  the platform sends a heartbeat every 5 s and a ping every 20 s, so it should never idle.
+- Server log lines: `too many live connections` (429) = more than 20 tabs from one address, 60 per business,
+  300 in total. Close old tabs. A cross-site page gets 403 (Origin check): make sure `PUBLIC_BASE_URL` is exactly
+  the address in the browser.
+
+**What the server never does.** It never stores live readings (two-minute memory ring only) and never replays
+them. After an API restart the chart starts empty and fills within seconds. The *exact totals* are different:
+they are stored (5-minute buckets, `wan_usage`) and survive restarts and outages, because the agent sends
+absolute counter values, and the platform stores the difference.
+
+## 13. Notes on how the live pipeline is hardened (read before changing it)
+
+- The token is sent as the first WebSocket message, never in the URL (URLs end up in logs).
+- Sample times come from the SERVER's clock. A site PC with a wrong clock cannot move points around the chart.
+- Agent input is validated: at most 8 samples per batch, finite numbers, 0 to 10 Gbit/s, 10 batches/s per site.
+- The browser session is re-checked every 60 s. Logging out or removing a user closes their sockets.
+- Counters that go DOWN are a router reboot: everything since the reset is counted, nothing is invented.
+  A checkpoint implying more than 10 Gbit/s is ignored (treated as corrupt) but becomes the new baseline.
+- Everything is bounded in memory: 240 samples per site, 2,000 sites, idle rings dropped after 10 minutes.
+- The hub, socket counters and breaker are process-global (`OnceLock`) because `AppState` is built by hand in
+  tests; do not add fields to it for this.
+- Tests: `cargo test -p platform-api --lib live` (unit) and `api/tests/live_monitoring.rs` (real database + real socket).
+
 ## Quick triage checklist
 
 1. `systemctl is-active freeradius site-agent`
@@ -281,6 +384,8 @@ files automatically and does not restart. To undo manually, copy the
 7. Accounting start → `Accounting-Response`
 8. Router: `/ip hotspot active print` shows the client; `/ping <agent-ip>` is 0% loss
 9. CoA test with `Framed-IP-Address` → `CoA-ACK`
+10. `/ip firewall filter print where action=fasttrack-connection` → nothing (else usage is under-counted, section 11)
+11. Admin → Live shows the badge "Live" (section 12)
 
 ## Notes for AI agents and future developers
 
@@ -295,5 +400,8 @@ files automatically and does not restart. To undo manually, copy the
 - **RouterOS CoA needs `Framed-IP-Address`.** Without it you get `CoA-NAK`.
 - **The three secrets are independent.** Changing one does not change the
   others; update router, `clients.conf` and the agent env together.
+- **Per-customer usage is an attribution, the router's port counters are the truth.** If they disagree,
+  suspect FastTrack (section 11) before suspecting the code.
+- **A gap in the live graph is correct behaviour** when the site sent nothing. Do not "fix" it by drawing zeros.
 - **Prefer `radclient` + a fresh portal ticket** over guessing. It isolates the
   FreeRADIUS/agent path from the phone and the router.

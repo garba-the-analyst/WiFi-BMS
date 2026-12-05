@@ -182,4 +182,8 @@ export const admin = {
     document.body.appendChild(el); el.click(); el.remove(); URL.revokeObjectURL(url)
   },
   setPaystackKey: (secret) => a('PUT', '/secrets/paystack', { secret }),
+  gateways: () => a('GET', '/gateways'),
+  setGateway: (provider, body) => a('PUT', `/gateways/${encodeURIComponent(provider)}`, body),
+  testGateway: (provider) => a('POST', `/gateways/${encodeURIComponent(provider)}/test`),
+  setGatewayRouting: (routing) => a('PUT', '/gateway-routing', { routing }),
 }
