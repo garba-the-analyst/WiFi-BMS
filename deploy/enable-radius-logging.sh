@@ -14,12 +14,16 @@
 #     Writes one detail file per NAS per day under
 #     /var/log/freeradius/radacct/<nas-ip>/, so Start/Interim/Stop are visible.
 #
-# The script backs up both files, runs `freeradius -XC`, and only restarts
-# the service if the configuration validates.
+# The script backs up both files to /var/backups/freeradius, runs
+# `freeradius -XC`, and only restarts the service if the configuration
+# validates (restoring the originals automatically if it does not).
 set -euo pipefail
 
 CONF=/etc/freeradius/3.0/radiusd.conf
-SITE=/etc/freeradius/3.0/sites-enabled/default
+SITE_LINK=/etc/freeradius/3.0/sites-enabled/default
+# sites-enabled/default is usually a symlink; edit the real file in
+# sites-available so the package layout (and the symlink) stays intact.
+SITE=$(readlink -f "$SITE_LINK")
 BACKUP_DIR=/var/backups/freeradius
 STAMP=$(date +%Y%m%d%H%M%S)
 
@@ -34,13 +38,15 @@ say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 # FreeRADIUS loads the .bak files too and dies with "Duplicate virtual server".
 mkdir -p "$BACKUP_DIR"
 
-say "Moving stray backup files out of the loaded directories"
+say "Removing stray backup files from the loaded directories"
+# Match symlinks too: a cp -a of sites-enabled/default creates a symlink,
+# and find -type f would silently skip it.
 find /etc/freeradius/3.0/sites-enabled /etc/freeradius/3.0/mods-enabled \
-     -maxdepth 1 -type f -name '*.bak.*' -print -exec mv -t "$BACKUP_DIR" {} + 2>/dev/null || true
+     -maxdepth 1 -name '*.bak.*' -print -exec rm -f {} + 2>/dev/null || true
 
 say "Backing up the FreeRADIUS config"
-cp -a "$CONF" "$BACKUP_DIR/radiusd.conf.bak.$STAMP"
-cp -a "$SITE" "$BACKUP_DIR/default.bak.$STAMP"
+cp -L --preserve=all "$CONF" "$BACKUP_DIR/radiusd.conf.bak.$STAMP"
+cp -L --preserve=all "$SITE" "$BACKUP_DIR/default.bak.$STAMP"
 echo "  $BACKUP_DIR/radiusd.conf.bak.$STAMP"
 echo "  $BACKUP_DIR/default.bak.$STAMP"
 
@@ -65,8 +71,8 @@ say "Checking the configuration"
 if ! freeradius -XC >/tmp/freeradius-check.log 2>&1; then
   echo "Configuration check FAILED; restoring the previous files." >&2
   tail -30 /tmp/freeradius-check.log >&2
-  cp -a "$BACKUP_DIR/radiusd.conf.bak.$STAMP" "$CONF"
-  cp -a "$BACKUP_DIR/default.bak.$STAMP" "$SITE"
+  cp --preserve=all "$BACKUP_DIR/radiusd.conf.bak.$STAMP" "$CONF"
+  cp --preserve=all "$BACKUP_DIR/default.bak.$STAMP" "$SITE"
   echo "Restored both files; FreeRADIUS was not restarted." >&2
   exit 1
 fi
