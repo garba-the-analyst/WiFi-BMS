@@ -7,6 +7,10 @@ look for the same word nearby: the order of the steps is what matters.
 > **Honesty note.** The platform is tested against a real database and in a browser. The router, FreeRADIUS, CPE and access-point steps follow the
 > vendors' documented behaviour but have **not been run on your hardware yet**. Do the first site on a table with one AP and one phone before mounting anything.
 
+> **Site 2 build.** For the exact hardware in use (2 × CPE510, 2 × EAP225-Outdoor, Archer C60,
+> Omada controller, remote-workspace hotspot), follow **[`docs/site2-hardware-setup.md`](site2-hardware-setup.md)**.
+> It is the bench-to-mount runbook for this site and replaces the generic CPE/AP steps below.
+
 **Have ready:** a laptop with an Ethernet port, Winbox (mikrotik.com/download), a phone, a notebook for the address sheet, the Paystack account, the VPS login.
 
 ## 0. The plan on one page
@@ -46,6 +50,8 @@ Then open **New Terminal** (left menu) and paste, adjusting if you use other por
 /ip address add address=192.168.88.1/24 interface=ether2
 /interface vlan add name=vlan10 vlan-id=10 interface=ether2
 /ip address add address=10.10.0.1/22 interface=vlan10
+/ip firewall filter add chain=input in-interface=ether1 connection-state=established,related action=accept
+/ip firewall filter add chain=input in-interface=ether1 action=drop comment="drop everything else from the internet"
 /ip firewall filter add chain=forward in-interface=vlan10 dst-address=192.168.88.0/24 action=drop comment="customers cannot reach management"
 /ip firewall filter add chain=input in-interface=vlan10 protocol=tcp dst-port=22,23,8291,8728,8729 action=drop comment="no router admin from customers"
 ```
@@ -100,6 +106,8 @@ From the laptop on `192.168.88.0/24`: ping `192.168.88.1`, each AP and CPE. In W
 ---
 
 ## Part 2. Central platform (the VPS, once)
+
+> **No VPS?** Run everything on the site machine instead with a Cloudflare Tunnel: follow `docs/single-box.md` for this part, then continue at Part 3.
 
 1. **Cloudflare** (dash.cloudflare.com → your domain `waste2light.com`): **DNS → Records → Add record**: Type `A`, Name `wifi`, IPv4 = VPS address, Proxy on.
    **SSL/TLS → Overview** → **Full (strict)**. On the VPS firewall allow 80, 443 and SSH from your address only.
@@ -157,28 +165,17 @@ Set `CENTRAL_URL=https://wifi.waste2light.com`, `NODE_TOKEN=nt_...` (Part 2 step
 Check: `curl -H "X-Agent-Key: <LOCAL_KEY>" localhost:8081/healthz` and `journalctl -u site-agent -f`.
 
 ### 3.3 FreeRADIUS
-1. `sudo cp deploy/freeradius-rest.conf /etc/freeradius/3.0/mods-available/rest` and edit both `X-Agent-Key` lines to your `LOCAL_KEY`.
-   Enable: `sudo ln -s /etc/freeradius/3.0/mods-available/rest /etc/freeradius/3.0/mods-enabled/rest`.
-2. `sudo nano /etc/freeradius/3.0/sites-enabled/default`: in the `authorize { }` section add `rest`, then accept only when it answered:
-   ```
-   authorize {
-       preprocess
-       rest
-       if (ok || updated) {
-           update control { Auth-Type := Accept }
-       }
-   }
-   ```
-   In `accounting { }` add `rest`. Do not add an unconditional `update control { Auth-Type := Accept }`; that would let any device online when the voucher check fails or the platform is down. Comment out modules you do not need there (`chap`, `files`, `pap`...).
-3. `sudo nano /etc/freeradius/3.0/clients.conf`, append:
-   ```
-   client mikrotik {
-       ipaddr = 192.168.88.1
-       secret = <your RADIUS_SECRET>
-   }
-   ```
-4. Test in the foreground: `sudo systemctl stop freeradius && sudo freeradius -X`. Look for `rest` loading without errors and, when a phone tries a login, the request reaching the agent.
-   This step is the most likely to need small field-name changes. Then `sudo systemctl enable --now freeradius`.
+One command does everything (it was tested against FreeRADIUS 3.2: config check, accept with the rate limit, reject for a bad code,
+accounting start/interim/stop, and a deny when the agent is down). From the repo folder:
+```
+sudo bash deploy/install-freeradius.sh <LOCAL_KEY> 192.168.88.1 <RADIUS_SECRET>
+```
+`LOCAL_KEY` is the value in `/etc/wifi-bms/site-agent.env`; `RADIUS_SECRET` is the secret on the router's RADIUS entry; use letters and digits only.
+Success ends with `Configuration appears to be OK` and `FreeRADIUS restarted.` Backups of the files it edits are in `/etc/freeradius/3.0/wifibms-backup/`.
+The script accepts a login only when the platform answered (`if (ok || updated)`), so a bad code or an unreachable platform denies access
+instead of letting the device online. Why not edit by hand: a `header =` line in the rest module is ignored by FreeRADIUS (the agent
+would reject every login), and the stock `tls = ${..tls}` line stops FreeRADIUS from loading at all; the script avoids both.
+Details: `deploy/freeradius-rest.conf`, `deploy/freeradius-wifibms.policy`.
 
 ### 3.4 Router logins (recheck)
 The same `RADIUS_SECRET` must be in: Winbox **RADIUS** entry, FreeRADIUS `clients.conf`, and `COA_SECRET` in the agent file.

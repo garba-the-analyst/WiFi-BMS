@@ -91,6 +91,8 @@ pub enum Perm {
     ErrorsResolve,
     Complaints,
     Devices,
+    /// Create and edit sites, and label their hardware.
+    SitesWrite,
 }
 
 impl Perm {
@@ -113,6 +115,7 @@ impl Perm {
         (Perm::ErrorsResolve, "errors_resolve"),
         (Perm::Complaints, "complaints"),
         (Perm::Devices, "devices"),
+        (Perm::SitesWrite, "sites_write"),
     ];
 }
 
@@ -123,7 +126,7 @@ pub fn allows(role: Role, perm: Perm) -> bool {
     match perm {
         SelfService | Customers | PlansRead | ManualSale | ErrorsView | Complaints | Devices => true,
         Dashboard | PlansWrite | Orders | RefundDecide | SpecialVoucher | ErrorsResolve => !matches!(role, CustomerRep),
-        RefundExecute | Users | Activity | Brand | Secrets => matches!(role, SystemAdmin | Ceo),
+        RefundExecute | Users | Activity | Brand | Secrets | SitesWrite => matches!(role, SystemAdmin | Ceo),
         NodeTokens => matches!(role, SystemAdmin),
     }
 }
@@ -148,6 +151,12 @@ impl AdminCtx {
 /// may only use `Perm::SelfService` endpoints (which include setting it up).
 pub async fn authenticate(st: &AppState, tenant_slug: &str, headers: &HeaderMap, perm: Perm) -> Result<AdminCtx> {
     let token = bearer(headers).ok_or(AppError::Unauthorised)?;
+    authenticate_token(st, tenant_slug, token, perm).await
+}
+
+/// Same check for a token that did not arrive in an `Authorization` header (a WebSocket sends it as its
+/// first message, so it never appears in a URL or a proxy log).
+pub async fn authenticate_token(st: &AppState, tenant_slug: &str, token: &str, perm: Perm) -> Result<AdminCtx> {
     if !token.starts_with("at_") {
         return Err(AppError::Unauthorised);
     }
@@ -228,24 +237,40 @@ fn range_of(q: Option<&str>) -> Result<(&'static str, &'static str)> {
     })
 }
 
+/// `AND <col> = '<site id>'` for the site named by its short name, or nothing for "all sites".
+/// The id is a UUID read from the database, so it is safe to put straight into the SQL text.
+pub(crate) async fn site_clause(conn: &mut PgConnection, site: Option<&str>, col: &str) -> Result<String> {
+    match site.map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+        None => Ok(String::new()),
+        Some(slug) => {
+            let id: Uuid = sqlx::query_scalar("SELECT id FROM sites WHERE slug = $1").bind(slug).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
+            Ok(format!(" AND {col} = '{id}'"))
+        }
+    }
+}
+
 async fn json_of(conn: &mut PgConnection, sql: &str) -> Result<Value> {
     Ok(sqlx::query_scalar::<_, Value>(&format!("SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM ({sql}) t")).fetch_one(conn).await?)
 }
 
-pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<&str>) -> Result<Value> {
+pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<&str>, site: Option<&str>) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Dashboard).await?;
     let (interval, _) = range_of(range)?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
+    let so = site_clause(&mut tx, site, "site_id").await?;
     let v: Value = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object(
-           'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'), 0),
-           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with = 'paystack' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'), 0),
-           'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'),
-           'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'),
-           'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'),
+           'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
+           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with IN ('paystack','bachs','flutterwave','monnify') AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
+           'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}),
+           'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'{so}),
+           'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'{so}),
            'new_members',     (SELECT count(*) FROM accounts WHERE created_at > now() - interval '{interval}'),
-           'bytes_in',        COALESCE((SELECT sum(bytes_in) FROM sessions WHERE started_at > now() - interval '{interval}'), 0),
-           'bytes_out',       COALESCE((SELECT sum(bytes_out) FROM sessions WHERE started_at > now() - interval '{interval}'), 0),
+           'bytes_in',        COALESCE((SELECT sum(bytes_in) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
+           'bytes_out',       COALESCE((SELECT sum(bytes_out) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
+           'wan_rx_bytes',    COALESCE((SELECT sum(rx_bytes) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}), 0),
+           'wan_tx_bytes',    COALESCE((SELECT sum(tx_bytes) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}), 0),
+           'wan_since',       (SELECT min(bucket) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}),
            'tether_flags',    (SELECT count(*) FROM tethering_flags WHERE ts > now() - interval '{interval}'),
            'wallet_float_kobo', COALESCE((SELECT sum(amount_kobo) FROM wallet_ledger), 0)
          )"
@@ -256,41 +281,55 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
     Ok(v)
 }
 
-pub async fn analytics(st: &AppState, tenant: &str, h: &HeaderMap, what: &str, range: Option<&str>) -> Result<Value> {
+pub async fn analytics(st: &AppState, tenant: &str, h: &HeaderMap, what: &str, range: Option<&str>, site: Option<&str>) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Dashboard).await?;
     let (interval, bucket) = range_of(range)?;
     let tz = "Africa/Lagos";
+    let mut tx = tenant_tx(&st.pool, a.tenant).await?;
+    let so = site_clause(&mut tx, site, "site_id").await?;
+    let ss = site_clause(&mut tx, site, "s.site_id").await?;
+    let so_o = site_clause(&mut tx, site, "o.site_id").await?;
     let sql = match what {
         "revenue" => format!(
             "SELECT date_trunc('{bucket}', paid_at AT TIME ZONE '{tz}') AS bucket,
                     sum(amount_kobo) FILTER (WHERE purpose = 'plan') AS plan_sales_kobo,
                     sum(amount_kobo) FILTER (WHERE purpose = 'topup') AS topups_kobo,
                     count(*) FILTER (WHERE purpose = 'plan') AS plans_sold
-               FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'
+               FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}
               GROUP BY 1 ORDER BY 1"
         ),
+        // `bytes_in`/`bytes_out` are what customers' sessions were counted for (in = uploaded, out = downloaded).
+        // `wan_rx`/`wan_tx` are measured on the router's internet port itself: exact, nothing can bypass them.
         "traffic" => format!(
-            "SELECT date_trunc('{bucket}', started_at AT TIME ZONE '{tz}') AS bucket,
-                    sum(bytes_in)::bigint AS bytes_in, sum(bytes_out)::bigint AS bytes_out,
-                    sum(active_seconds)::bigint AS active_seconds, count(*) AS sessions
-               FROM sessions WHERE started_at > now() - interval '{interval}'
-              GROUP BY 1 ORDER BY 1"
+            "WITH s AS (
+               SELECT date_trunc('{bucket}', started_at AT TIME ZONE '{tz}') AS bucket,
+                      sum(bytes_in)::bigint AS bytes_in, sum(bytes_out)::bigint AS bytes_out,
+                      sum(active_seconds)::bigint AS active_seconds, count(*) AS sessions
+                 FROM sessions WHERE started_at > now() - interval '{interval}'{so} GROUP BY 1),
+             w AS (
+               SELECT date_trunc('{bucket}', bucket AT TIME ZONE '{tz}') AS bucket,
+                      sum(rx_bytes)::bigint AS wan_rx, sum(tx_bytes)::bigint AS wan_tx
+                 FROM wan_usage WHERE bucket > now() - interval '{interval}'{so} GROUP BY 1)
+             SELECT COALESCE(s.bucket, w.bucket) AS bucket,
+                    COALESCE(s.bytes_in, 0) AS bytes_in, COALESCE(s.bytes_out, 0) AS bytes_out,
+                    COALESCE(s.active_seconds, 0) AS active_seconds, COALESCE(s.sessions, 0) AS sessions,
+                    w.wan_rx, w.wan_tx
+               FROM s FULL JOIN w ON s.bucket = w.bucket ORDER BY 1"
         ),
         "devices" => format!(
             "SELECT COALESCE(d.os_family, 'Unknown') AS os, COALESCE(d.device_class, 'unknown') AS class, count(DISTINCT d.id) AS devices
                FROM sessions s JOIN devices d ON d.id = s.device_id
-              WHERE s.started_at > now() - interval '{interval}'
+              WHERE s.started_at > now() - interval '{interval}'{ss}
               GROUP BY 1, 2 ORDER BY 3 DESC"
         ),
         "plans" => format!(
             "SELECT p.name, count(*) AS sold, sum(o.amount_kobo) AS revenue_kobo
                FROM orders o JOIN plans p ON p.id = o.plan_id
-              WHERE o.purpose = 'plan' AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}'
+              WHERE o.purpose = 'plan' AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}'{so_o}
               GROUP BY 1 ORDER BY 3 DESC"
         ),
         _ => return Err(AppError::NotFound),
     };
-    let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let v = json_of(&mut tx, &sql).await?;
     tx.commit().await?;
     Ok(v)
@@ -373,7 +412,8 @@ pub async fn list_plans(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Va
     let v = json_of(
         &mut tx,
         "SELECT p.id, p.name, p.kind::text AS kind, p.price_kobo, p.active_seconds, p.data_bytes, p.valid_seconds, p.activate_on_first_use,
-            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id
+            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id,
+            (SELECT COALESCE(jsonb_agg(jsonb_build_object('site_id', x.site_id, 'price_kobo', x.price_kobo)), '[]'::jsonb) FROM plan_sites x WHERE x.plan_id = p.id) AS sites
         FROM plans p JOIN speed_profiles s ON s.id = p.speed_profile_id WHERE NOT p.is_special ORDER BY p.price_kobo, p.name",
     )
     .await?;

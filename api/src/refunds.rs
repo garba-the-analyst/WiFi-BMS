@@ -93,6 +93,7 @@ pub async fn request_status(st: &AppState, tenant_slug: &str, reference: &str) -
 }
 
 /// Admin: orders, newest first, to find what to refund.
+#[allow(clippy::too_many_arguments)]
 pub async fn list_orders(
     st: &AppState,
     tenant: &str,
@@ -101,6 +102,7 @@ pub async fn list_orders(
     status: Option<&str>,
     limit: Option<i64>,
     offset: Option<i64>,
+    site: Option<&str>,
 ) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Orders).await?;
     if let Some(s) = status {
@@ -110,15 +112,16 @@ pub async fn list_orders(
     }
     let pat = format!("%{}%", q.unwrap_or("").trim().replace(['%', '_'], ""));
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let v: Value = sqlx::query_scalar(
+    let so = crate::admin::site_clause(&mut tx, site, "o.site_id").await?;
+    let v: Value = sqlx::query_scalar(&format!(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
-           SELECT o.id, o.reference, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
+           SELECT o.id, o.reference, s.name AS site, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
                   COALESCE(p.name, 'Wallet top-up') AS plan,
                   (SELECT r.status FROM refunds r WHERE r.order_id = o.id ORDER BY r.created_at DESC LIMIT 1) AS refund_status
-             FROM orders o LEFT JOIN plans p ON p.id = o.plan_id
-            WHERE ($1::text IS NULL OR o.status::text = $1) AND (o.reference ILIKE $2 OR COALESCE(o.phone, '') ILIKE $2)
+             FROM orders o LEFT JOIN plans p ON p.id = o.plan_id LEFT JOIN sites s ON s.id = o.site_id
+            WHERE ($1::text IS NULL OR o.status::text = $1) AND (o.reference ILIKE $2 OR COALESCE(o.phone, '') ILIKE $2){so}
             ORDER BY o.created_at DESC LIMIT $3 OFFSET $4) t",
-    )
+    ))
     .bind(status)
     .bind(pat)
     .bind(limit.unwrap_or(50).clamp(1, 200))
@@ -294,11 +297,29 @@ async fn run(st: &AppState, a: &crate::admin::AdminCtx, order_id: Uuid, note: Op
             .execute(&mut *tx)
             .await?;
         }
-        let secret = st.load_paystack_secret(&mut tx, a.tenant).await?;
+        // Refund through the provider that actually took the money (`orders.paid_with`).
+        // Paystack refunds by our reference; the others by their own transaction id, which we stored with the payment.
+        let provider: String = if crate::gateways::is_provider(&paid_with) { paid_with.clone() } else { "paystack".into() };
+        let secret = st.load_gateway_creds(&mut tx, a.tenant, &provider).await?;
+        let target: String = if provider == "paystack" {
+            reference.clone()
+        } else {
+            sqlx::query_scalar("SELECT provider_event_id FROM payments WHERE order_id = $1 AND provider = $2 ORDER BY received_at DESC LIMIT 1")
+                .bind(order_id)
+                .bind(&provider)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| AppError::BadRequest(format!("no {} payment is on record for this order", crate::gateways::label(&provider))))?
+        };
         // Network call while holding the order lock: a deliberate trade, so a double click cannot double-refund.
-        let r = st.gateway.refund(&secret, &reference, amount, note.unwrap_or("Refund")).await?;
+        let r = st.gateway.refund(&secret, &target, amount, note.unwrap_or("Refund")).await?;
         provider_ref = Some(r.provider_ref);
-        method = "paystack";
+        method = match provider.as_str() {
+            "bachs" => "bachs",
+            "flutterwave" => "flutterwave",
+            "monnify" => "monnify",
+            _ => "paystack",
+        };
     }
 
     // Whatever the order produced stops working now.

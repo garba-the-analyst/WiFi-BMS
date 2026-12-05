@@ -26,7 +26,7 @@
           <h2 style="margin-bottom:8px">{{ g.site }}</h2>
           <table><thead><tr><th>Device</th><th>Status</th><th>Signal / load</th><th class="right">Customers</th><th>Last heard</th></tr></thead><tbody>
             <tr v-for="d in g.devices" :key="d.id" tabindex="0" :style="{ cursor: 'pointer', background: sel?.device.id === d.id ? 'var(--soft)' : '' }" @click="show(d.id)" @keydown.enter="show(d.id)">
-              <td><strong>{{ d.name }}</strong><div class="muted small">{{ kindLabel(d.kind) }}{{ d.model ? ' · ' + d.model : '' }}</div></td>
+              <td><strong>{{ d.label || d.name }}</strong><div class="muted small">{{ d.label ? d.name + ' · ' : '' }}{{ kindLabel(d.kind) }}{{ d.model ? ' · ' + d.model : '' }}</div></td>
               <td><span :class="['chip', chip(d.status)]">{{ statusLabel(d.status) }}</span></td>
               <td class="small">
                 <span v-if="d.signal_dbm != null" :class="['chip', signalQuality(d.signal_dbm).cls]">{{ Math.round(d.signal_dbm) }} dBm</span>
@@ -44,6 +44,15 @@
         <div class="row between"><h2>{{ sel.device.name }}</h2><button class="btn ghost small" @click="sel = null">Close</button></div>
         <div class="row"><span :class="['chip', chip(sel.device.status)]">{{ statusLabel(sel.device.status) }}</span><span class="muted small">{{ kindLabel(sel.device.kind) }}{{ sel.device.model ? ' · ' + sel.device.model : '' }}</span></div>
         <div v-if="sel.device.reasons.length" class="notice warn stack" style="gap:4px"><strong>What is wrong</strong><div v-for="r in sel.device.reasons" :key="r" class="small">{{ r }}</div></div>
+
+        <form v-if="canLabel" class="stack" style="gap:8px" @submit.prevent="saveIdentity">
+          <h3>Name and place</h3>
+          <input v-model="ident.label" maxlength="80" placeholder="Your name for it, e.g. Mosque-side radio" aria-label="Label" />
+          <input v-model="ident.location" maxlength="120" placeholder="Where it is mounted" aria-label="Location" />
+          <input v-model="ident.notes" maxlength="400" placeholder="Notes (aim, last visit, ...)" aria-label="Notes" />
+          <div class="row"><button class="btn small" :disabled="identBusy">Save</button><span v-if="identMsg" class="muted small">{{ identMsg }}</span></div>
+        </form>
+        <p v-else-if="sel.device.label || sel.device.location" class="small" style="margin:0"><strong>{{ sel.device.label }}</strong> {{ sel.device.location ? '· ' + sel.device.location : '' }}</p>
 
         <dl class="small" style="margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 14px">
           <template v-for="row in facts" :key="row[0]"><dt class="muted">{{ row[0] }}</dt><dd style="margin:0;word-break:break-all">{{ row[1] }}</dd></template>
@@ -76,7 +85,8 @@
 </template>
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
-import { admin } from '../../api'
+import { admin, currentSite } from '../../api'
+import { can } from '../../session'
 import { ago, when, bytes, duration, signalQuality, kindLabel, KIND_LABELS } from '../../format'
 import Chart from '../../components/Chart.vue'
 import Notice from '../../components/Notice.vue'
@@ -113,8 +123,15 @@ const facts = computed(() => {
 async function load() {
   try { error.value = ''; data.value = await admin.devices({ status: f.status, kind: f.kind, q: q.value }); if (sel.value) await show(sel.value.device.id, true) } catch (e) { error.value = e.message }
 }
+const canLabel = computed(() => can('sites_write'))
+const ident = reactive({ label: '', location: '', notes: '' }), identBusy = ref(false), identMsg = ref('')
+watch(sel, (s) => { identMsg.value = ''; if (s) { ident.label = s.device.label || ''; ident.location = s.device.location || ''; ident.notes = s.device.notes || '' } })
+async function saveIdentity() {
+  identBusy.value = true; identMsg.value = ''
+  try { await admin.deviceIdentity(sel.value.device.id, { ...ident }); identMsg.value = 'Saved.'; await load() } catch (e) { identMsg.value = e.message } finally { identBusy.value = false }
+}
 async function show(id, quiet) { try { sel.value = await admin.device(id) } catch (e) { if (!quiet) error.value = e.message; else sel.value = null } }
 let t, poll
-watch(q, () => { clearTimeout(t); t = setTimeout(load, 300) }); watch(f, load)
+watch(q, () => { clearTimeout(t); t = setTimeout(load, 300) }); watch(f, load); watch(currentSite, load)
 onMounted(() => { load(); poll = setInterval(load, 30000) }); onUnmounted(() => { clearInterval(poll); clearTimeout(t) })
 </script>

@@ -1,11 +1,8 @@
 // The one place the app talks to the server. Everything is under /v1 on the same host.
 
-let cfg = { 
-  tenant: '', 
-  site: '', 
-  brand: 'Wi-Fi', 
-  hotspotHosts: [] 
-}
+import { ref } from 'vue'
+
+let cfg = { tenant: '', site: '', brand: 'Wi-Fi', hotspotHosts: [] }
 export const config = () => cfg
 export async function loadConfig() {
   const r = await fetch('/config.json', { cache: 'no-store' })
@@ -27,6 +24,12 @@ export async function loadConfig() {
   document.title = cfg.brand
   return cfg
 }
+
+// Which site the staff member is looking at: '' means all sites. Remembered in this browser only.
+const readSite = () => { try { return localStorage.getItem('bms_admin_site') || '' } catch { return '' } }
+export const currentSite = ref(readSite())
+export const setCurrentSite = (slug) => { currentSite.value = slug || ''; try { localStorage.setItem('bms_admin_site', currentSite.value) } catch { /* private mode */ } }
+const inSite = (o) => ({ ...(o || {}), site: currentSite.value || undefined })
 
 export class ApiError extends Error {
   constructor(status, message, code) { super(message); this.status = status; this.code = code }
@@ -71,6 +74,7 @@ const t = () => `/v1/t/${cfg.tenant}`
 
 // ---- Customers -------------------------------------------------------------
 export const portal = {
+  site: (site = cfg.site) => call('GET', `${t()}/sites/${site}`),
   plans: (site = cfg.site) => call('GET', `${t()}/sites/${site}/plans`),
   usage: (site, username, mac) => call('GET', `${t()}/sites/${site}/usage?` + new URLSearchParams({ username, mac })),
   order: (body) => call('POST', `${t()}/orders`, { body }),
@@ -135,13 +139,19 @@ export const admin = {
   error: (id) => a('GET', `/errors/${id}`),
   resolveError: (id, all_same) => a('POST', `/errors/${id}/resolve`, { all_same }),
   saveBrand: (b) => a('PUT', '/brand', b),
-  devices: (o) => a('GET', '/devices' + qs(o)),
+  devices: (o) => a('GET', '/devices' + qs(inSite(o))),
+  deviceIdentity: (id, b) => a('PUT', `/devices/${id}/identity`, b),
+  sites: () => a('GET', '/sites'),
+  createSite: (b) => a('POST', '/sites', b),
+  updateSite: (id, b) => a('PUT', `/sites/${id}`, b),
+  planSites: (id, sites) => a('PUT', `/plans/${id}/sites`, { sites }),
+  traffic: (range) => a('GET', '/traffic' + qs(inSite({ range }))),
   device: (id) => a('GET', `/devices/${id}`),
-  overview: (range) => a('GET', '/overview' + qs({ range })),
-  analytics: (what, range) => a('GET', `/analytics/${what}` + qs({ range })),
+  overview: (range) => a('GET', '/overview' + qs(inSite({ range }))),
+  analytics: (what, range) => a('GET', `/analytics/${what}` + qs(inSite({ range }))),
   customers: (o) => a('GET', '/customers' + qs(o)),
   customer: (id) => a('GET', `/customers/${id}`),
-  orders: (o) => a('GET', '/orders' + qs(o)),
+  orders: (o) => a('GET', '/orders' + qs(inSite(o))),
   refunds: (status) => a('GET', '/refunds' + qs({ status })),
   refund: (orderId, note) => a('POST', `/orders/${orderId}/refund`, { note }),
   declineRefund: (id, note) => a('POST', `/refunds/${id}/decline`, { note }),
@@ -173,4 +183,8 @@ export const admin = {
     document.body.appendChild(el); el.click(); el.remove(); URL.revokeObjectURL(url)
   },
   setPaystackKey: (secret) => a('PUT', '/secrets/paystack', { secret }),
+  gateways: () => a('GET', '/gateways'),
+  setGateway: (provider, body) => a('PUT', `/gateways/${encodeURIComponent(provider)}`, body),
+  testGateway: (provider) => a('POST', `/gateways/${encodeURIComponent(provider)}/test`),
+  setGatewayRouting: (routing) => a('PUT', '/gateway-routing', { routing }),
 }

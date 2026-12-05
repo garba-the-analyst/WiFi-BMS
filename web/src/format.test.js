@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { naira, bytes, duration, plausiblePhone, safeHotspotLink, mixHex, isHexColour, planSummary, ago, roleLabel, signalQuality, kindLabel } from './format'
+import { naira, bytes, duration, plausiblePhone, safeHotspotLink, mixHex, isHexColour, planSummary, ago, roleLabel, signalQuality, kindLabel, bps } from './format'
 
 describe('format', () => {
   it('shows naira from kobo', () => {
@@ -82,5 +82,18 @@ describe('device wording', () => {
     expect(kindLabel('cpe')).toBe('Radio link')
     expect(kindLabel('ap')).toBe('Access point')
     expect(kindLabel('x')).toBe('x')
+  })
+})
+
+describe('bps', () => {
+  it('quotes speeds like an ISP', () => {
+    expect(bps(0)).toBe('0 bps')
+    expect(bps(950)).toBe('950 bps')
+    expect(bps(12_500)).toBe('13 kbps')
+    expect(bps(2_400_000)).toBe('2.4 Mbps')
+    expect(bps(250_000_000)).toBe('250 Mbps')
+    expect(bps(1_250_000_000)).toBe('1.25 Gbps')
+    expect(bps(-5)).toBe('0 bps')
+    expect(bps(undefined)).toBe('0 bps')
   })
 })

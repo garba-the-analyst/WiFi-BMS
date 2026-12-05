@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::admin::{allows, authenticate, Perm};
 use crate::codes::{new_access_code, new_order_reference, pretty_code};
-use crate::db::{audit, load_plan, tenant_tx};
+use crate::db::{audit, load_plan, load_plan_for_site, tenant_tx};
 use crate::entitlements_db::{grant, Subject};
 use crate::error::{AppError, Result};
 use crate::AppState;
@@ -88,7 +88,7 @@ pub async fn manual_sale(st: &AppState, tenant: &str, h: &HeaderMap, req: Manual
     if !row.try_get::<bool, _>("is_active")? || row.try_get::<bool, _>("is_special")? {
         return Err(AppError::BadRequest("that plan is not for sale".into()));
     }
-    let plan = load_plan(&mut tx, req.plan_id).await?;
+    let plan = load_plan_for_site(&mut tx, req.plan_id, site).await?;
     let phone = req.phone.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| p.chars().take(20).collect::<String>());
     let label = req.label.as_deref().map(str::trim).filter(|p| !p.is_empty()).map(|p| p.chars().take(120).collect::<String>());
     let reference = new_order_reference();

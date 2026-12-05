@@ -270,6 +270,16 @@ impl Agent {
         }
     }
 
+    /// Send the traffic seen since the last round.
+    pub async fn send_flows(&self, flows: &[crate::flows::FlowReport]) {
+        if flows.is_empty() {
+            return;
+        }
+        if let Err(e) = self.central.flows(flows).await {
+            tracing::debug!(error = %e, "traffic summary not sent");
+        }
+    }
+
     pub async fn send_metrics(&self, extra: &[(String, f64)]) {
         let mut m = vec![("agent_up".to_string(), 1.0), ("agent_spool_depth".to_string(), self.spool_depth() as f64)];
         m.extend_from_slice(extra);

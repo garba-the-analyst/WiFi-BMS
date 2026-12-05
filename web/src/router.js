@@ -19,6 +19,7 @@ const routes = [
     children: [
       // `perm` is the permission the server will ask for. Pages a role cannot use are not shown.
       { path: '', component: () => import('./views/admin/Overview.vue'), meta: { perm: 'dashboard' } },
+      { path: 'live', component: () => import('./views/admin/Live.vue'), meta: { perm: 'dashboard' } },
       { path: 'analytics', component: () => import('./views/admin/Analytics.vue'), meta: { perm: 'dashboard' } },
       { path: 'customers', component: () => import('./views/admin/Customers.vue'), meta: { perm: 'customers' } },
       { path: 'customers/:id', component: () => import('./views/admin/CustomerDetail.vue'), props: true, meta: { perm: 'customers' } },
@@ -26,12 +27,15 @@ const routes = [
       { path: 'plans', component: () => import('./views/admin/PlansAdmin.vue'), meta: { perm: 'plans_read' } },
       { path: 'vouchers', component: () => import('./views/admin/Vouchers.vue'), meta: { perm: 'manual_sale' } },
       { path: 'complaints', component: () => import('./views/admin/Complaints.vue'), meta: { perm: 'complaints' } },
+      { path: 'sites', component: () => import('./views/admin/Sites.vue'), meta: { perm: 'devices' } },
+      { path: 'traffic', component: () => import('./views/admin/Traffic.vue'), meta: { perm: 'dashboard' } },
       { path: 'devices', component: () => import('./views/admin/Devices.vue'), meta: { perm: 'devices' } },
       { path: 'errors', component: () => import('./views/admin/Errors.vue'), meta: { perm: 'errors_view' } },
       { path: 'staff', component: () => import('./views/admin/Staff.vue'), meta: { perm: 'users' } },
       { path: 'network', component: () => import('./views/admin/Network.vue'), meta: { perm: 'dashboard' } },
       { path: 'security', component: () => import('./views/admin/Security.vue'), meta: { perm: 'dashboard' } },
       { path: 'audit', component: () => import('./views/admin/Audit.vue'), meta: { perm: 'activity' } },
+      { path: 'gateways', component: () => import('./views/admin/Gateways.vue'), meta: { perm: 'secrets' } },
       { path: 'settings', component: () => import('./views/admin/Settings.vue') },
     ],
   },

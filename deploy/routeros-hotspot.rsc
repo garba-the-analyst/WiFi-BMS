@@ -15,3 +15,8 @@
 # operating system's captive-portal check. That is what opens the portal on a
 # phone; no per-phone DNS, VPN or mobile-data change is needed.
 # Enable REST for DHCP hints (optional): /ip service enable www-ssl
+
+# FastTrack makes packets skip the hotspot counters AND the speed-limit queues, so per-customer usage is
+# badly under-counted and plans are not enforced (docs/troubleshooting.md section 11). Reversible:
+#   /ip firewall filter enable [find action=fasttrack-connection]
+/ip firewall filter disable [find action=fasttrack-connection]

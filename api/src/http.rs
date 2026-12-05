@@ -6,7 +6,7 @@
 //! | GET    | `/v1/t/:tenant/sites/:site/plans`           | portal                |
 //! | POST   | `/v1/t/:tenant/orders`                      | portal                |
 //! | GET    | `/v1/t/:tenant/orders/:reference`           | portal (polls status) |
-//! | POST   | `/v1/t/:tenant/webhooks/paystack`           | Paystack              |
+//! | POST   | `/v1/t/:tenant/webhooks/:provider`          | Paystack, Bachs, Flutterwave, Monnify |
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
@@ -17,12 +17,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::admin;
-use crate::db::{audit, list_active_plans, tenant_id_by_slug, tenant_tx};
+use crate::db::{audit, list_plans_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
-use crate::fulfil::{fulfil_payment, Fulfilment};
+use crate::fulfil::{fulfil_payment, fulfil_payment_from, Fulfilment};
 use crate::member;
 use crate::orders::{create_order, order_status, CreateOrder, CreatedOrder, OrderStatus};
-use crate::paystack::{signature_is_valid, WebhookEvent};
+use crate::paystack::{signature_is_valid, VerifiedTransaction, VerifyHint, WebhookAction, WebhookEvent};
 use crate::radius::{self, AccountingReply, AccountingRequest, AuthorizeReply, AuthorizeRequest, ConnectRequest, Ticket};
 use crate::refunds;
 use crate::usage::{self, UsageView};
@@ -32,15 +32,20 @@ use crate::{complaints, errapi, staff, tenants, vouchers};
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
+        .route("/v1/t/:tenant/sites/:site", get(site_info))
         .route("/v1/t/:tenant/sites/:site/plans", get(plans))
-        // The router can advertise this in DHCP option 114, so phones open the
-        // portal without the customer changing mobile-data or DNS settings.
-        .route("/v1/t/:tenant/sites/:site/captive", get(captive))
         // The page the hotspot sends a customer to after it accepts their login.
         .route("/v1/t/:tenant/sites/:site/usage", get(usage))
+        // RFC 8908 captive API. It answers with the router's login page, which
+        // adds the MAC and login link before sending the customer to the portal.
+        .route("/v1/t/:tenant/sites/:site/captive", get(captive))
+        .route("/v1/t/:tenant/admin/sites", get(a_sites).post(a_site_create))
+        .route("/v1/t/:tenant/admin/sites/:id", axum::routing::put(a_site_update))
+        .route("/v1/t/:tenant/admin/plans/:id/sites", axum::routing::put(a_plan_sites))
+        .route("/v1/t/:tenant/admin/devices/:id/identity", axum::routing::put(a_device_identity))
         .route("/v1/t/:tenant/orders", post(new_order))
         .route("/v1/t/:tenant/orders/:reference", get(get_order))
-        .route("/v1/t/:tenant/webhooks/paystack", post(paystack_webhook))
+        .route("/v1/t/:tenant/webhooks/:provider", post(provider_webhook))
         .route("/v1/t/:tenant/connect", post(connect_guest))
         .route("/v1/t/:tenant/members/register", post(m_register))
         .route("/v1/t/:tenant/members/login", post(m_login))
@@ -87,6 +92,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/t/:tenant/admin/brand", axum::routing::put(a_brand))
         .route("/v1/node/errors", post(node_errors))
         .route("/v1/node/devices", post(node_devices))
+        .route("/v1/node/flows", post(node_flows))
+        .route("/v1/t/:tenant/admin/traffic", get(a_traffic))
         .route("/v1/t/:tenant/admin/overview", get(a_overview))
         .route("/v1/t/:tenant/admin/analytics/:what", get(a_analytics))
         .route("/v1/t/:tenant/admin/customers", get(a_customers))
@@ -103,7 +110,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/t/:tenant/admin/audit/verify", get(a_audit_verify))
         .route("/v1/t/:tenant/admin/audit.csv", get(a_audit_csv))
         .route("/v1/t/:tenant/admin/secrets/paystack", axum::routing::put(a_paystack_key))
+        .route("/v1/t/:tenant/admin/gateways", get(a_gateways))
+        .route("/v1/t/:tenant/admin/gateways/:provider", axum::routing::put(a_gateway_set))
+        .route("/v1/t/:tenant/admin/gateways/:provider/test", post(a_gateway_test))
+        .route("/v1/t/:tenant/admin/gateway-routing", axum::routing::put(a_gateway_routing))
         .route("/v1/node/metrics", post(node_metrics))
+        .route("/v1/node/live", post(node_live).layer(DefaultBodyLimit::max(4 * 1024)))
+        .route("/v1/node/wan", post(node_wan).layer(DefaultBodyLimit::max(1024)))
+        .route("/v1/t/:tenant/admin/live", get(a_live))
         .route("/v1/t/:tenant/orders/:reference/refund", get(refund_status).post(refund_request))
         .route("/v1/t/:tenant/admin/orders", get(a_orders))
         .route("/v1/t/:tenant/admin/orders/:id/refund", post(a_refund_execute))
@@ -136,8 +150,12 @@ async fn plans(State(st): State<AppState>, Path((tenant, site)): Path<(String, S
     let tenant_id = tenant_id_by_slug(&st.pool, &tenant).await?;
     let mut tx = tenant_tx(&st.pool, tenant_id).await?;
     // The site must exist and be active, so a typo gives 404 rather than an empty shop.
-    sqlx::query("SELECT 1 AS ok FROM sites WHERE slug = $1 AND status = 'active'").bind(&site).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
-    let rows = list_active_plans(&mut tx).await?;
+    let site_id: Uuid = sqlx::query_scalar("SELECT id FROM sites WHERE slug = $1 AND status = 'active'")
+        .bind(&site)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let rows = list_plans_for_site(&mut tx, site_id).await?;
     tx.commit().await?;
     Ok(Json(
         rows.into_iter()
@@ -214,9 +232,92 @@ async fn get_order(State(st): State<AppState>, Path((tenant, reference)): Path<(
     Ok(Json(order_status(&st, &tenant, &reference).await?))
 }
 
-/// Paystack calls this. We answer 200 only when the event is handled (or safely
-/// ignorable), so Paystack keeps retrying while we are unable to verify it.
-async fn paystack_webhook(State(st): State<AppState>, Path(tenant_slug): Path<String>, headers: HeaderMap, body: Bytes) -> Result<Json<Fulfilment>> {
+/// A payment provider calls this. We answer 200 only when the event is handled (or safely
+/// ignorable), so the provider keeps retrying while we are unable to verify it.
+/// `:provider` is `paystack`, `bachs`, `flutterwave` or `monnify`; each is configured with its own
+/// URL in that provider's dashboard.
+async fn provider_webhook(
+    State(st): State<AppState>,
+    Path((tenant_slug, provider)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<Fulfilment>> {
+    if !crate::gateways::is_provider(&provider) {
+        return Err(AppError::NotFound);
+    }
+    if provider == "paystack" {
+        return paystack_webhook(st, tenant_slug, headers, body).await;
+    }
+    let tenant = tenant_id_by_slug(&st.pool, &tenant_slug).await?;
+    let mut tx = tenant_tx(&st.pool, tenant).await?;
+    let creds = st.load_gateway_creds(&mut tx, tenant, &provider).await?;
+
+    // 1. Signature over the RAW bytes, before anything is parsed or trusted.
+    let action = match st.gateway.parse_webhook(&creds, &headers, &body) {
+        Ok(a) => a,
+        Err(AppError::Unauthorised) => {
+            audit(
+                &mut tx,
+                tenant,
+                "system",
+                None,
+                "payment.webhook_rejected",
+                None,
+                serde_json::json!({ "provider": provider, "reason": "bad_signature", "bytes": body.len(), "digest": crate::gateways::body_digest(&body) }),
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(AppError::Unauthorised);
+        }
+        Err(e) => return Err(e),
+    };
+
+    // 2. Only collected money matters. Everything else is acknowledged and dropped.
+    let (reference, charge_id) = match action {
+        WebhookAction::Ignore { event } => {
+            tx.commit().await?;
+            return Ok(Json(Fulfilment::NotSuccessful { status: event }));
+        }
+        WebhookAction::Paid { reference, charge_id } => (reference, charge_id),
+    };
+
+    // 3. Which provider opened this order's payment, and what is its checkout id there?
+    let row: Option<(Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT gateway, gateway_ref FROM orders WHERE reference = $1").bind(&reference).fetch_optional(&mut *tx).await?;
+    tx.commit().await?;
+    let Some((opened_by, session_id)) = row else {
+        // Not an order of ours (or of this establishment). Acknowledge so the provider stops retrying.
+        return Ok(Json(Fulfilment::UnknownReference));
+    };
+    let opened_by = opened_by.unwrap_or_else(|| "paystack".into());
+    if opened_by != provider {
+        // Let fulfilment record the evidence and answer (it is idempotent for repeats).
+        let fake = VerifiedTransaction {
+            id: charge_id.clone().unwrap_or_else(|| reference.clone()),
+            reference: reference.clone(),
+            status: "unverified".into(),
+            amount_kobo: 0,
+            currency: "XXX".into(),
+            channel: None,
+            fees_kobo: 0,
+            raw: serde_json::json!({ "note": "notification from a provider that did not open this order; not verified" }),
+        };
+        return Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &fake).await?));
+    }
+
+    // 4. Never trust the notification's numbers. Ask the provider.
+    let hint = VerifyHint { charge_id, session_id };
+    let verified = st.gateway.verify_with(&creds, &reference, &hint).await?;
+    if verified.reference != reference {
+        return Err(AppError::BadRequest("gateway answered for a different reference".into()));
+    }
+
+    // 5. Grant access, once.
+    Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &verified).await?))
+}
+
+/// Paystack's notification. Unchanged behaviour: HMAC-SHA512 of the raw body, then Verify Transaction.
+async fn paystack_webhook(st: AppState, tenant_slug: String, headers: HeaderMap, body: Bytes) -> Result<Json<Fulfilment>> {
     let tenant = tenant_id_by_slug(&st.pool, &tenant_slug).await?;
 
     let mut tx = tenant_tx(&st.pool, tenant).await?;
@@ -326,6 +427,8 @@ struct Q {
     status: Option<String>,
     kind: Option<String>,
     actor: Option<String>,
+    /// Short name of one site; leave out (or `all`) for every site.
+    site: Option<String>,
 }
 
 async fn a_login(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<staff::Login>) -> J {
@@ -425,10 +528,10 @@ async fn a_brand(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json
     Ok(Json(tenants::set_brand(&st, &t, &h, b).await?))
 }
 async fn a_overview(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> J {
-    Ok(Json(admin::overview(&st, &t, &h, q.range.as_deref()).await?))
+    Ok(Json(admin::overview(&st, &t, &h, q.range.as_deref(), q.site.as_deref()).await?))
 }
 async fn a_analytics(State(st): State<AppState>, Path((t, what)): Path<(String, String)>, h: HeaderMap, Query(q): Query<Q>) -> J {
-    Ok(Json(admin::analytics(&st, &t, &h, &what, q.range.as_deref()).await?))
+    Ok(Json(admin::analytics(&st, &t, &h, &what, q.range.as_deref(), q.site.as_deref()).await?))
 }
 async fn a_customers(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> J {
     Ok(Json(admin::customers(&st, &t, &h, q.q.as_deref(), q.limit, q.offset).await?))
@@ -479,8 +582,38 @@ async fn a_audit_verify(State(st): State<AppState>, Path(t): Tenant, h: HeaderMa
 async fn a_audit_csv(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> Result<axum::response::Response> {
     admin::audit_csv(&st, &t, &h, q.from).await
 }
+async fn a_gateways(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap) -> J {
+    Ok(Json(crate::gateways::settings::list(&st, &t, &h).await?))
+}
+async fn a_gateway_set(
+    State(st): State<AppState>,
+    Path((t, provider)): Path<(String, String)>,
+    h: HeaderMap,
+    Json(b): Json<crate::gateways::settings::SetGateway>,
+) -> J {
+    Ok(Json(crate::gateways::settings::set(&st, &t, &h, &provider, b).await?))
+}
+async fn a_gateway_test(State(st): State<AppState>, Path((t, provider)): Path<(String, String)>, h: HeaderMap) -> J {
+    Ok(Json(crate::gateways::settings::test(&st, &t, &h, &provider).await?))
+}
+#[derive(serde::Deserialize)]
+struct RoutingBody {
+    routing: String,
+}
+async fn a_gateway_routing(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<RoutingBody>) -> J {
+    Ok(Json(crate::gateways::settings::set_routing(&st, &t, &h, &b.routing).await?))
+}
 async fn a_paystack_key(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<admin::PaystackKey>) -> J {
     Ok(Json(admin::set_paystack_key(&st, &t, &h, b).await?))
+}
+async fn node_live(State(st): State<AppState>, h: HeaderMap, Json(b): Json<crate::live::LiveIn>) -> J {
+    Ok(Json(crate::live::ingest_live(&st, &h, b).await?))
+}
+async fn node_wan(State(st): State<AppState>, h: HeaderMap, Json(b): Json<crate::live::WanIn>) -> J {
+    Ok(Json(crate::live::ingest_wan(&st, &h, b).await?))
+}
+async fn a_live(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, ws: axum::extract::ws::WebSocketUpgrade) -> axum::response::Response {
+    crate::live::upgrade(st, t, h, ws).await
 }
 async fn node_metrics(State(st): State<AppState>, h: HeaderMap, Json(b): Json<admin::MetricsIn>) -> J {
     Ok(Json(admin::node_metrics(&st, &h, b).await?))
@@ -495,7 +628,7 @@ async fn refund_status(State(st): State<AppState>, Path((t, r)): Path<(String, S
     Ok(Json(refunds::request_status(&st, &t, &r).await?))
 }
 async fn a_orders(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> J {
-    Ok(Json(refunds::list_orders(&st, &t, &h, q.q.as_deref(), q.status.as_deref(), q.limit, q.offset).await?))
+    Ok(Json(refunds::list_orders(&st, &t, &h, q.q.as_deref(), q.status.as_deref(), q.limit, q.offset, q.site.as_deref()).await?))
 }
 async fn a_refunds(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> J {
     Ok(Json(refunds::list(&st, &t, &h, q.status.as_deref()).await?))
@@ -511,8 +644,34 @@ async fn node_devices(State(st): State<AppState>, h: HeaderMap, Json(b): Json<cr
     Ok(Json(crate::netmon::ingest(&st, &h, b).await?))
 }
 async fn a_devices(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> J {
-    Ok(Json(crate::netmon::list(&st, &t, &h, q.status.as_deref(), q.kind.as_deref(), q.q.as_deref()).await?))
+    Ok(Json(crate::netmon::list(&st, &t, &h, q.status.as_deref(), q.kind.as_deref(), q.q.as_deref(), q.site.as_deref()).await?))
 }
 async fn a_device(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap) -> J {
     Ok(Json(crate::netmon::detail(&st, &t, &h, id).await?))
+}
+
+async fn site_info(State(st): State<AppState>, Path((t, site)): Path<(String, String)>) -> J {
+    Ok(Json(crate::sites::public_info(&st, &t, &site).await?))
+}
+async fn a_sites(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap) -> J {
+    Ok(Json(crate::sites::list(&st, &t, &h).await?))
+}
+async fn a_site_create(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<crate::sites::SiteIn>) -> J {
+    Ok(Json(crate::sites::create(&st, &t, &h, b).await?))
+}
+async fn a_site_update(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<crate::sites::SiteIn>) -> J {
+    Ok(Json(crate::sites::update(&st, &t, &h, id, b).await?))
+}
+async fn a_plan_sites(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<crate::sites::PlanSitesIn>) -> J {
+    Ok(Json(crate::sites::set_plan_sites(&st, &t, &h, id, b).await?))
+}
+async fn a_device_identity(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<crate::sites::DeviceIdentityIn>) -> J {
+    Ok(Json(crate::sites::set_device_identity(&st, &t, &h, id, b).await?))
+}
+
+async fn node_flows(State(st): State<AppState>, h: HeaderMap, Json(b): Json<crate::traffic::FlowsIn>) -> J {
+    Ok(Json(crate::traffic::ingest(&st, &h, b).await?))
+}
+async fn a_traffic(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Query(q): Query<Q>) -> J {
+    Ok(Json(crate::traffic::summary(&st, &t, &h, q.site.as_deref(), q.range.as_deref()).await?))
 }
