@@ -262,8 +262,11 @@ An `Access-Request` / `Login OK` / `Access-Accept` sequence confirms the
 router reached FreeRADIUS and the agent accepted the ticket. If the request
 never appears, the problem is between the router and port 1812, not the agent.
 
-The script backs up `radiusd.conf` and `sites-enabled/default` first. To undo,
-restore the `.bak.<timestamp>` copies and `sudo systemctl restart freeradius`.
+The script backs up `radiusd.conf` and `sites-enabled/default` to
+`/var/backups/freeradius/` first (never inside `sites-enabled/`, which would
+load them as a duplicate server). If `freeradius -XC` fails it restores both
+files automatically and does not restart. To undo manually, copy the
+`.bak.<timestamp>` files back and `sudo systemctl restart freeradius`.
 
 ---
 

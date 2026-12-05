@@ -20,6 +20,7 @@ set -euo pipefail
 
 CONF=/etc/freeradius/3.0/radiusd.conf
 SITE=/etc/freeradius/3.0/sites-enabled/default
+BACKUP_DIR=/var/backups/freeradius
 STAMP=$(date +%Y%m%d%H%M%S)
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -29,11 +30,19 @@ fi
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
+# Backups must live outside sites-enabled/ and mods-enabled/, otherwise
+# FreeRADIUS loads the .bak files too and dies with "Duplicate virtual server".
+mkdir -p "$BACKUP_DIR"
+
+say "Moving stray backup files out of the loaded directories"
+find /etc/freeradius/3.0/sites-enabled /etc/freeradius/3.0/mods-enabled \
+     -maxdepth 1 -type f -name '*.bak.*' -print -exec mv -t "$BACKUP_DIR" {} + 2>/dev/null || true
+
 say "Backing up the FreeRADIUS config"
-cp -a "$CONF" "$CONF.bak.$STAMP"
-cp -a "$SITE" "$SITE.bak.$STAMP"
-echo "  $CONF.bak.$STAMP"
-echo "  $SITE.bak.$STAMP"
+cp -a "$CONF" "$BACKUP_DIR/radiusd.conf.bak.$STAMP"
+cp -a "$SITE" "$BACKUP_DIR/default.bak.$STAMP"
+echo "  $BACKUP_DIR/radiusd.conf.bak.$STAMP"
+echo "  $BACKUP_DIR/default.bak.$STAMP"
 
 say "Enabling auth logging inside log { }"
 # Handle both "auth = no" and a commented "# auth = no".
@@ -54,10 +63,11 @@ fi
 
 say "Checking the configuration"
 if ! freeradius -XC >/tmp/freeradius-check.log 2>&1; then
-  echo "Configuration check FAILED; not restarting. Last lines:" >&2
+  echo "Configuration check FAILED; restoring the previous files." >&2
   tail -30 /tmp/freeradius-check.log >&2
-  echo "Restore with: sudo cp -a $CONF.bak.$STAMP $CONF" >&2
-  echo "              sudo cp -a $SITE.bak.$STAMP $SITE" >&2
+  cp -a "$BACKUP_DIR/radiusd.conf.bak.$STAMP" "$CONF"
+  cp -a "$BACKUP_DIR/default.bak.$STAMP" "$SITE"
+  echo "Restored both files; FreeRADIUS was not restarted." >&2
   exit 1
 fi
 echo "  configuration OK"
