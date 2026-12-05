@@ -94,7 +94,7 @@ async fn world() -> Option<World> {
         pool: app,
         gateway: Arc::new(OkGateway),
         master_key: key,
-        config: Config { public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
         limiter: Arc::new(RateLimiter::new()),
         sms: sms.clone(),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),

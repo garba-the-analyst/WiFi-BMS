@@ -15,7 +15,7 @@ fn app() -> axum::Router {
         pool,
         gateway: Arc::new(platform_api::paystack::PaystackHttp::new()),
         master_key: MasterKey::from_hex(&"00".repeat(32)).unwrap(),
-        config: Config { public_base_url: "https://w.test".into(), fallback_email_domain: "w.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://w.test".into(), fallback_email_domain: "w.test".into(), trust_proxy: false, require_2fa: false },
         limiter: Arc::new(RateLimiter::new()),
         sms: Arc::new(platform_api::sms::DisabledSms),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),

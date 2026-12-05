@@ -58,7 +58,7 @@ async fn world() -> Option<World> {
         pool: app,
         gateway: Arc::new(platform_api::paystack::PaystackHttp::new()),
         master_key: MasterKey::from_hex(MASTER).unwrap(),
-        config: Config { public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
         limiter: Arc::new(platform_api::auth::RateLimiter::new()),
         sms: Arc::new(platform_api::sms::LogSms),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),
