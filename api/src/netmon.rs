@@ -354,6 +354,27 @@ pub async fn ingest(st: &AppState, headers: &HeaderMap, req: DevicesIn) -> Resul
     Ok(json!({ "ok": true, "stored": stored }))
 }
 
+/// Short passes whose device has been gone longer than the plan's abandonment rule end for good. The same test
+/// runs in the engine (`Entitlement::is_abandoned`) whenever a customer tries to connect; this sweep makes the
+/// stored status true even if nobody comes back, so the admin screens and the remaining-time counters agree.
+/// A pass with a session that is still reporting is left alone.
+pub async fn end_abandoned_passes(tx: &mut sqlx::PgConnection) -> Result<u64> {
+    let n = sqlx::query(
+        "UPDATE entitlements e SET status = 'expired'
+          WHERE e.status = 'active'
+            AND (e.plan_snapshot->>'abandon_after_secs') IS NOT NULL
+            AND COALESCE(e.last_active_at, e.activated_at)
+                < now() - make_interval(secs => (e.plan_snapshot->>'abandon_after_secs')::int)
+            AND NOT EXISTS (SELECT 1 FROM sessions s
+                             WHERE s.entitlement_id = e.id AND s.ended_at IS NULL
+                               AND s.last_update_at > now() - interval '5 minutes')",
+    )
+    .execute(tx)
+    .await?
+    .rows_affected();
+    Ok(n)
+}
+
 /// Background pass (run with the offline-node watcher): devices the agent has stopped mentioning while the
 /// agent itself is alive, and old data.
 pub async fn sweep(pool: &PgPool, tenant: Uuid) -> Result<()> {
@@ -369,6 +390,7 @@ pub async fn sweep(pool: &PgPool, tenant: Uuid) -> Result<()> {
     sqlx::query("DELETE FROM net_device_samples WHERE ts < now() - make_interval(days => $1)").bind(SAMPLE_DAYS).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM net_devices WHERE reported_at < now() - interval '30 days'").execute(&mut *tx).await?;
     crate::traffic::prune(&mut tx).await?;
+    end_abandoned_passes(&mut tx).await?;
     crate::live::prune(&mut tx).await?;
     tx.commit().await?;
     for r in gone {

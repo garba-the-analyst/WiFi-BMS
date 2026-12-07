@@ -340,6 +340,7 @@ fn sample_plan() -> entitlement::Plan {
         speed: entitlement::SpeedProfile { down_kbps: 5000, up_kbps: 2000, burst: None, priority: 8 },
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
+        abandon_after_secs: None,
         fair_use: None,
     }
 }

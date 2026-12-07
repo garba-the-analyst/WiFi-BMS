@@ -390,6 +390,79 @@ absolute counter values, and the platform stores the difference.
    If the script is blocked the portal falls back to the hosted page by itself. On the hotspot, the provider hosts must be in the
    walled garden before login.
 
+## 15. A payment page (Bachs, Flutterwave, ...) does not load on the captive portal
+
+**What happens.** The customer taps "Pay by card", the browser is sent to the provider's hosted page, and the
+page never loads or times out. Our own pages (bank transfer, Paystack card box) are not affected.
+
+**Why.** A customer who has not logged in can only reach what the hotspot walled garden allows. Two things
+break this:
+
+1. The provider's checkout host is not in the walled garden at all (it is often not the same name as its API,
+   for example a separate checkout or CDN host).
+2. On a router in `home` device-mode, host-name entries (`dst-host=*.bachs.io`) show as **inactive**
+   (section 9), so even a correct entry does nothing. IP entries do work.
+
+**Find the real host** (VPS):
+```
+docker compose exec db psql -U postgres wifibms -c \
+  "select gateway, authorization_url from orders where gateway='bachs' order by created_at desc limit 3;"
+```
+The host in `authorization_url` is the page the customer is sent to. If there is no row, the order never got a
+checkout address: open **Payment gateways**, press **Test keys** on Bachs, and read the answer (a rejected key
+or a wrong sandbox/live key is the other common cause; sandbox keys start `sk_sandbox_`).
+
+**Allow it by address** (works in home device-mode):
+```
+deploy/walled-garden-ips.sh <checkout-host> <api-host> > /tmp/wg.rsc   # on any machine with DNS
+```
+Paste `/tmp/wg.rsc` into the router terminal. Check with `/ip hotspot walled-garden ip print where comment=bms-pay`.
+Re-run it when the page stops loading again, because CDN addresses change. The durable fix is the router's
+device-mode `advanced` (physical reset within 5 minutes, see section 9), after which the `dst-host` lines in
+`deploy/routeros-hotspot.rsc` work and no refresh is needed.
+
+**Quick test from a phone that has not logged in:** open the `authorization_url` host in the phone browser. If it
+loads, the walled garden is fine and the problem is the key or the order; if not, it is the walled garden.
+
+## 16. Customers say the network is slow
+
+Work from the evidence outward. Do these in order and stop at the first that explains it:
+
+1. **Is the Starlink line full?** Open **Live** in the admin panel while people complain. If the download line
+   sits flat at the dish's real speed (run a speed test on a laptop plugged into the router), the link is
+   simply full: too many people for one dish, and the fix is plan speed caps (below) or a second dish.
+2. **Is the plan speed the limit?** A new plan defaults to **2 Mbps down / 2 Mbps up per device** (the form's
+   starting value). That is correct for a cheap plan and slow for everyone else. Check **Plans**, raise the
+   speed on the plans people complain about (5 to 10 Mbps is typical for paid plans), and watch the Live graph.
+   A device speed test that always lands just under the plan speed means this is the cause.
+3. **Is the router out of CPU?** With FastTrack disabled (needed for exact usage) every packet goes through
+   the hotspot and the queues, which an RB951 can only do at tens of Mbps. On the router run
+   `/system resource print` and `/tool profile` while a speed test runs. CPU at or near 100% means the router is
+   the limit. Options: a faster router (hEX / hAP ac2 class), or enable FastTrack again and accept approximate
+   usage (`/ip firewall filter enable [find action=fasttrack-connection]`, reversible).
+4. **Wi-Fi, not internet.** If a speed test from a wired laptop is fast and phones are slow, look at the access
+   points: channel width, interference, and the backhaul CPE510 pair (check their signal and the link speed
+   in the Network page). Crowded 2.4 GHz is slow whatever the plan says.
+5. **DNS.** Slow first-page loads with fast downloads point to DNS. Check the router's `/ip dns` servers answer
+   quickly (`/tool dns-lookup`), and set 1.1.1.1 / 8.8.8.8 if they do not.
+
+Write down which step explained it, with the speed-test numbers; the first-day complaint cannot be settled from
+the code alone.
+
+## 17. How vouchers count time (and when they end)
+
+| Pass | Counts | Ends when |
+|---|---|---|
+| Hourly (connected time under a day) | Only minutes the device really used (at least 20 KB that minute). Idle and away time is free. | The connected minutes are used up, **or** the device has had no active minute for the plan's away limit (default 1 hour), **or** its validity window (default 24 h from first use) closes. |
+| Daily / weekly / monthly | Wall-clock window from the first connection (1 / 7 / 30 days). | The window closes. Being away never ends it. The router also enforces the end with a session timeout. |
+| Data plan | Bytes used. | The bytes run out or the window closes. |
+
+The "away limit" is set per plan (**Plans**, field "Ends if the device stays away"): blank = automatic (1 hour for
+hourly, none for the rest), a number of hours, or 0 = never. A device that goes quiet while still connected is
+disconnected after 5 minutes (the idle timeout) and the away clock then runs from its last active minute.
+Unused minutes of an abandoned pass are forfeited, not refunded. The background sweep (every few minutes) marks
+abandoned passes expired so the admin screens agree; reconnecting is refused immediately either way.
+
 ## Quick triage checklist
 
 1. `systemctl is-active freeradius site-agent`

@@ -412,7 +412,7 @@ pub async fn list_plans(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Va
     let v = json_of(
         &mut tx,
         "SELECT p.id, p.name, p.kind::text AS kind, p.price_kobo, p.active_seconds, p.data_bytes, p.valid_seconds, p.activate_on_first_use,
-            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id,
+            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.abandon_after_s, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id,
             (SELECT COALESCE(jsonb_agg(jsonb_build_object('site_id', x.site_id, 'price_kobo', x.price_kobo)), '[]'::jsonb) FROM plan_sites x WHERE x.plan_id = p.id) AS sites
         FROM plans p JOIN speed_profiles s ON s.id = p.speed_profile_id WHERE NOT p.is_special ORDER BY p.price_kobo, p.name",
     )
@@ -465,6 +465,10 @@ pub struct PlanIn {
     pub fup_speed_profile_id: Option<Uuid>,
     #[serde(default)]
     pub description: Option<String>,
+    /// Short passes: seconds away (no active minute) after which the pass ends for good. Leave out for the
+    /// default (one hour for time passes under a day of connected time, none otherwise); `0` = never.
+    #[serde(default)]
+    pub abandon_after_seconds: Option<i32>,
 }
 fn yes() -> bool {
     true
@@ -547,6 +551,20 @@ pub fn normalise_plan(p: &PlanIn) -> Result<(Option<i32>, Option<i32>)> {
     Ok((active, valid))
 }
 
+/// The abandonment rule for a plan. Pure. One hour away ends an hourly pass; day, week and month passes (and
+/// data plans) run to the end of their window, so a customer who sleeps or travels does not lose them.
+pub fn abandon_rule(p: &PlanIn, active_seconds: Option<i32>) -> Result<Option<i32>> {
+    match p.abandon_after_seconds {
+        Some(0) => Ok(None),
+        Some(s) if s < 60 => Err(AppError::BadRequest("the away limit must be at least a minute (or 0 for never)".into())),
+        Some(s) => Ok(Some(s)),
+        None => Ok(match (p.kind.as_str(), active_seconds) {
+            ("time", Some(a)) if a < 86_400 => Some(3_600),
+            _ => None,
+        }),
+    }
+}
+
 /// Create (id = None) or replace (id = Some) a plan. The stored row is
 /// loaded back through the entitlement engine, so a plan that the engine
 /// would reject is never saved. Existing purchases keep their own snapshot.
@@ -562,15 +580,16 @@ pub async fn save_plan(st: &AppState, tenant: &str, h: &HeaderMap, id: Option<Uu
     let valid_seconds = valid_seconds.ok_or_else(|| AppError::BadRequest("say how long the plan lasts before it expires".into()))?;
     let active_seconds = if p.kind == "data" { None } else { active_seconds };
     let data_bytes = if p.kind == "time" { None } else { p.data_bytes };
+    let abandon = abandon_rule(&p, active_seconds)?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let speed_profile_id = resolve_profile(&mut tx, a.tenant, p.speed_profile_id, p.down_kbps, p.up_kbps).await?;
     let description = p.description.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| d.chars().take(200).collect::<String>());
     let sql_vals = "name=$2, kind=$3::plan_kind, price_kobo=$4, active_seconds=$5, data_bytes=$6, valid_seconds=$7, activate_on_first_use=$8,
-                    device_limit=$9, swap_cooldown_s=$10, speed_profile_id=$11, fup_daily_bytes=$12, fup_speed_profile_id=$13, description=$14";
+                    device_limit=$9, swap_cooldown_s=$10, speed_profile_id=$11, fup_daily_bytes=$12, fup_speed_profile_id=$13, description=$14, abandon_after_s=$15";
     let plan_id = match id {
         Some(id) => {
             let n = sqlx::query(&format!("UPDATE plans SET {sql_vals} WHERE id = $1 AND NOT is_special")).bind(id).bind(p.name.trim()).bind(&p.kind).bind(p.price_kobo).bind(active_seconds).bind(data_bytes)
-                .bind(valid_seconds).bind(p.activate_on_first_use).bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description)
+                .bind(valid_seconds).bind(p.activate_on_first_use).bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description).bind(abandon)
                 .execute(&mut *tx).await.map_err(plan_db_err)?;
             if n.rows_affected() == 0 {
                 return Err(AppError::NotFound);
@@ -578,11 +597,11 @@ pub async fn save_plan(st: &AppState, tenant: &str, h: &HeaderMap, id: Option<Uu
             id
         }
         None => sqlx::query_scalar(
-            "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, activate_on_first_use, device_limit, swap_cooldown_s, speed_profile_id, fup_daily_bytes, fup_speed_profile_id, description)
-             VALUES ($1, $2, $3::plan_kind, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+            "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, activate_on_first_use, device_limit, swap_cooldown_s, speed_profile_id, fup_daily_bytes, fup_speed_profile_id, description, abandon_after_s)
+             VALUES ($1, $2, $3::plan_kind, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING id",
         )
         .bind(a.tenant).bind(p.name.trim()).bind(&p.kind).bind(p.price_kobo).bind(active_seconds).bind(data_bytes).bind(valid_seconds).bind(p.activate_on_first_use)
-        .bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description)
+        .bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description).bind(abandon)
         .fetch_one(&mut *tx).await.map_err(plan_db_err)?,
     };
     // Engine validation: Internal here means the stored plan failed `Plan::validate`.
@@ -974,6 +993,37 @@ mod tests {
         e.active_seconds = Some(600);
         e.valid_seconds = Some(1200);
         assert_eq!(normalise_plan(&e).unwrap(), (Some(600), Some(1200)), "explicit seconds win");
+    }
+
+    #[test]
+    fn the_away_rule_defaults_to_an_hour_for_short_passes_only() {
+        let mk = |kind: &str, away: Option<i32>| PlanIn {
+            name: "x".into(),
+            kind: kind.into(),
+            price_kobo: 0,
+            duration: None,
+            active_seconds: None,
+            data_bytes: None,
+            valid_for: None,
+            valid_seconds: None,
+            activate_on_first_use: true,
+            device_limit: 1,
+            swap_cooldown_s: 0,
+            speed_profile_id: None,
+            down_kbps: None,
+            up_kbps: None,
+            fup_daily_bytes: None,
+            fup_speed_profile_id: None,
+            description: None,
+            abandon_after_seconds: away,
+        };
+        assert_eq!(abandon_rule(&mk("time", None), Some(3600)).unwrap(), Some(3600), "hourly");
+        assert_eq!(abandon_rule(&mk("time", None), Some(86_400)).unwrap(), None, "daily");
+        assert_eq!(abandon_rule(&mk("time", None), Some(30 * 86_400)).unwrap(), None, "monthly");
+        assert_eq!(abandon_rule(&mk("data", None), None).unwrap(), None, "data plans run to their window");
+        assert_eq!(abandon_rule(&mk("time", Some(0)), Some(3600)).unwrap(), None, "0 = never");
+        assert_eq!(abandon_rule(&mk("time", Some(7200)), Some(3600)).unwrap(), Some(7200), "explicit wins");
+        assert!(abandon_rule(&mk("time", Some(10)), Some(3600)).is_err());
     }
 
     #[test]

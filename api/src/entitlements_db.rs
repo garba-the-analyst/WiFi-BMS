@@ -63,7 +63,8 @@ const SELECT: &str = "
            remaining_active_seconds, remaining_bytes,
            (fup_day - date '1970-01-01')            AS fup_day,
            fup_bytes_today,
-           extract(epoch FROM last_swap_at)::bigint AS last_swap
+           extract(epoch FROM last_swap_at)::bigint AS last_swap,
+           extract(epoch FROM last_active_at)::bigint AS last_active
       FROM entitlements";
 
 fn from_row(row: &PgRow) -> Result<Loaded> {
@@ -81,6 +82,7 @@ fn from_row(row: &PgRow) -> Result<Loaded> {
         remaining_bytes: row.try_get::<Option<i64>, _>("remaining_bytes")?.map(|v| v as u64),
         fup_day: row.try_get::<Option<i32>, _>("fup_day")?.map(i64::from),
         fup_bytes_today: row.try_get::<i64, _>("fup_bytes_today")? as u64,
+        last_active_at: row.try_get("last_active")?,
     };
     Ok(Loaded { id, ent, last_swap_at: row.try_get("last_swap")? })
 }
@@ -115,7 +117,8 @@ pub async fn save(conn: &mut PgConnection, l: &Loaded) -> Result<()> {
             remaining_bytes = $6,
             fup_day = CASE WHEN $7::int IS NULL THEN NULL ELSE date '1970-01-01' + $7::int END,
             fup_bytes_today = $8,
-            last_swap_at = CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9::bigint) END
+            last_swap_at = CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9::bigint) END,
+            last_active_at = CASE WHEN $10::bigint IS NULL THEN NULL ELSE to_timestamp($10::bigint) END
           WHERE id = $1",
     )
     .bind(l.id)
@@ -127,6 +130,7 @@ pub async fn save(conn: &mut PgConnection, l: &Loaded) -> Result<()> {
     .bind(l.ent.fup_day.map(|v| v as i32))
     .bind(l.ent.fup_bytes_today as i64)
     .bind(l.last_swap_at)
+    .bind(l.ent.last_active_at)
     .execute(conn)
     .await?;
     Ok(())

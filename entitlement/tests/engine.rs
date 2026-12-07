@@ -26,6 +26,7 @@ fn base_plan(kind: PlanKind) -> Plan {
         speed: speed(5000, 2000),
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
+        abandon_after_secs: None,
         fair_use: None,
     }
 }
@@ -356,4 +357,73 @@ fn an_entitlement_round_trips_through_json_for_the_plan_snapshot_column() {
     let json = serde_json::to_string(&e).unwrap();
     let back: Entitlement = serde_json::from_str(&json).unwrap();
     assert_eq!(e, back);
+}
+
+// ------------------------------------------------- abandonment (device gone away)
+
+fn hourly() -> Plan {
+    Plan { abandon_after_secs: Some(3600), ..time_plan(3600) }
+}
+
+#[test]
+fn an_hourly_pass_ends_for_good_when_the_device_is_gone_longer_than_an_hour() {
+    let mut e = Entitlement::grant("e1", hourly(), T0).unwrap();
+    e.activate(T0);
+    let mut s = SessionState::default();
+    apply_usage(&mut e, &mut s, sample(ACTIVE), T0 + 60, TZ); // last active minute
+    assert!(e.is_usable(T0 + 60 + 3600), "exactly an hour away is still fine");
+    assert!(!e.is_abandoned(T0 + 60 + 3600));
+    assert!(e.is_abandoned(T0 + 60 + 3601));
+    assert!(e.session_limits(T0 + 60 + 3601, TZ).is_err(), "reconnecting is refused");
+    e.refresh_status(T0 + 60 + 3601);
+    assert_eq!(e.status, Status::Expired);
+    assert_eq!(e.remaining_active_secs, Some(3540), "the unused minutes are forfeited, not refunded");
+}
+
+#[test]
+fn coming_back_within_the_hour_keeps_the_pass_and_only_active_minutes_are_charged() {
+    let mut e = Entitlement::grant("e1", hourly(), T0).unwrap();
+    e.activate(T0);
+    let mut s = SessionState::default();
+    apply_usage(&mut e, &mut s, sample(ACTIVE), T0 + 60, TZ);
+    // 59 minutes away, then back and active for one minute
+    let back = T0 + 60 + 59 * 60;
+    assert!(e.is_usable(back));
+    let mut s2 = SessionState::default();
+    apply_usage(&mut e, &mut s2, sample(ACTIVE), back + 60, TZ);
+    assert_eq!(e.remaining_active_secs, Some(3600 - 120), "the time away cost nothing");
+    assert!(!e.is_abandoned(back + 60 + 3000), "the clock restarted at the last active minute");
+}
+
+#[test]
+fn quiet_minutes_do_not_reset_the_away_clock() {
+    let mut e = Entitlement::grant("e1", hourly(), T0).unwrap();
+    e.activate(T0);
+    let mut s = SessionState::default();
+    // a phone left online but idle: below the active threshold every minute
+    for i in 1..=70u32 {
+        apply_usage(&mut e, &mut s, sample(100), T0 + i64::from(i) * 60, TZ);
+    }
+    assert_eq!(e.remaining_active_secs, Some(3600), "idle minutes are free");
+    assert!(e.is_abandoned(T0 + 70 * 60), "but 70 quiet minutes is gone, not browsing");
+}
+
+#[test]
+fn an_unstarted_pass_is_never_abandoned_and_day_week_month_passes_have_no_away_rule() {
+    let e = Entitlement::grant("e1", hourly(), T0).unwrap();
+    assert!(!e.is_abandoned(T0 + 30 * 86_400), "pending passes have their own unused expiry");
+    let mut day = Entitlement::grant("d", Plan { valid_seconds: 86_400, ..time_plan(86_400) }, T0).unwrap();
+    day.activate(T0);
+    assert!(!day.is_abandoned(T0 + 20 * 3600), "a day pass runs to the end of its window");
+    assert!(day.is_usable(T0 + 20 * 3600));
+    day.refresh_status(T0 + 86_400);
+    assert_eq!(day.status, Status::Expired, "and ends exactly when the day is over");
+}
+
+#[test]
+fn an_old_stored_plan_without_the_field_still_loads() {
+    let mut v = serde_json::to_value(time_plan(3600)).unwrap();
+    v.as_object_mut().unwrap().remove("abandon_after_secs");
+    let p: Plan = serde_json::from_value(v).unwrap();
+    assert_eq!(p.abandon_after_secs, None);
 }

@@ -65,6 +65,7 @@ fn plan(kind: PlanKind, secs: Option<u32>, bytes: Option<u64>) -> Plan {
         speed: speed(5000, 2000),
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
+        abandon_after_secs: None,
         fair_use: None,
     }
 }
@@ -459,4 +460,60 @@ async fn code_guessing_is_refused_and_logged() {
         w.call(Request::post(format!("/v1/t/{}/connect", w.slug)).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await;
     assert!(s == StatusCode::BAD_REQUEST || s == StatusCode::TOO_MANY_REQUESTS);
     let _ = w.site_id;
+}
+
+fn hourly_with_away_rule() -> Plan {
+    Plan { abandon_after_secs: Some(3600), ..plan(PlanKind::Time, Some(3600), None) }
+}
+
+#[tokio::test]
+async fn an_hourly_pass_is_ended_when_the_device_has_been_gone_over_an_hour() {
+    let Some(w) = world().await else { return };
+    let code = w.buy(&hourly_with_away_rule()).await;
+    let (user, ent_id) = w.online(&code, MAC1).await;
+    w.acct("start", "A1", &user, MAC1, 0, 0, 0, json!({})).await;
+    assert_eq!(w.acct("interim", "A1", &user, MAC1, ACTIVE, 0, 60, json!({})).await["action"], "continue");
+
+    // While the device is still reporting, the sweep leaves the pass alone, however old its last active minute.
+    sqlx::query("UPDATE entitlements SET last_active_at = now() - interval '2 hours' WHERE id = $1").bind(ent_id).execute(&w.admin).await.unwrap();
+    let mut c = w.admin.acquire().await.unwrap();
+    assert_eq!(platform_api::netmon::end_abandoned_passes(&mut c).await.unwrap(), 0, "a session that is still reporting protects the pass");
+    drop(c);
+
+    // The device leaves: the session is over and nothing has been heard for two hours.
+    w.acct("stop", "A1", &user, MAC1, ACTIVE, 0, 60, json!({ "terminate_cause": "User-Request" })).await;
+    sqlx::query("UPDATE sessions SET last_update_at = now() - interval '2 hours' WHERE entitlement_id = $1").bind(ent_id).execute(&w.admin).await.unwrap();
+    let mut c = w.admin.acquire().await.unwrap();
+    assert_eq!(platform_api::netmon::end_abandoned_passes(&mut c).await.unwrap(), 1);
+    drop(c);
+    assert_eq!(w.ent(ent_id).await.0, "expired");
+
+    // Coming back is refused.
+    let (s, ticket) = w.connect(&code, MAC1).await;
+    let refused = s != StatusCode::OK || {
+        let (_, v) = w
+            .node(
+                "authorize",
+                &w.token,
+                json!({ "username": ticket["username"], "password": ticket["password"], "mac": MAC1, "dhcp_vendor_class": "android-dhcp-14" }),
+            )
+            .await;
+        v["result"] != "accept"
+    };
+    assert!(refused, "an abandoned pass cannot be used again");
+}
+
+#[tokio::test]
+async fn a_pass_with_no_away_rule_survives_a_long_absence() {
+    let Some(w) = world().await else { return };
+    let code = w.buy(&plan(PlanKind::Time, Some(86_400), None)).await; // a day pass: no away rule
+    let (user, ent_id) = w.online(&code, MAC1).await;
+    w.acct("start", "A2", &user, MAC1, 0, 0, 0, json!({})).await;
+    w.acct("stop", "A2", &user, MAC1, ACTIVE, 0, 60, json!({ "terminate_cause": "User-Request" })).await;
+    sqlx::query("UPDATE entitlements SET last_active_at = now() - interval '10 hours' WHERE id = $1").bind(ent_id).execute(&w.admin).await.unwrap();
+    sqlx::query("UPDATE sessions SET last_update_at = now() - interval '10 hours' WHERE entitlement_id = $1").bind(ent_id).execute(&w.admin).await.unwrap();
+    let mut c = w.admin.acquire().await.unwrap();
+    assert_eq!(platform_api::netmon::end_abandoned_passes(&mut c).await.unwrap(), 0);
+    drop(c);
+    assert_eq!(w.ent(ent_id).await.0, "active");
 }

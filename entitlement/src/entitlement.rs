@@ -39,6 +39,8 @@ pub struct Entitlement {
     /// Local day number that `fup_bytes_today` belongs to.
     pub fup_day: Option<i64>,
     pub fup_bytes_today: u64,
+    /// When the device last had an active minute. Drives the abandonment rule.
+    pub last_active_at: Option<UnixSecs>,
 }
 
 impl Entitlement {
@@ -61,6 +63,7 @@ impl Entitlement {
             expires_at,
             fup_day: None,
             fup_bytes_today: 0,
+            last_active_at: None,
         })
     }
 
@@ -77,13 +80,27 @@ impl Entitlement {
         }
     }
 
+    /// The moment the abandonment clock started: the last active minute, or activation if none yet.
+    pub fn last_seen_at(&self) -> Option<UnixSecs> {
+        self.last_active_at.or(self.activated_at)
+    }
+
+    /// True when the plan has an abandonment rule, the purchase has started, and the device has been away
+    /// longer than the rule allows. A pending purchase is never abandoned (it has its own unused expiry).
+    pub fn is_abandoned(&self, now: UnixSecs) -> bool {
+        match (self.status, self.plan.abandon_after_secs, self.last_seen_at()) {
+            (Status::Active, Some(limit), Some(seen)) => now - seen > i64::from(limit),
+            _ => false,
+        }
+    }
+
     fn has_budget(&self) -> bool {
         self.remaining_active_secs.is_none_or(|s| s > 0) && self.remaining_bytes.is_none_or(|b| b > 0)
     }
 
     /// May this purchase be used right now?
     pub fn is_usable(&self, now: UnixSecs) -> bool {
-        matches!(self.status, Status::Pending | Status::Active) && now < self.expires_at && self.has_budget()
+        matches!(self.status, Status::Pending | Status::Active) && now < self.expires_at && self.has_budget() && !self.is_abandoned(now)
     }
 
     /// Bring `status` up to date: expired if the window closed, exhausted if a
@@ -92,7 +109,7 @@ impl Entitlement {
         if matches!(self.status, Status::Cancelled | Status::Exhausted | Status::Expired) {
             return;
         }
-        if now >= self.expires_at {
+        if now >= self.expires_at || self.is_abandoned(now) {
             self.status = Status::Expired;
         } else if !self.has_budget() {
             self.status = Status::Exhausted;

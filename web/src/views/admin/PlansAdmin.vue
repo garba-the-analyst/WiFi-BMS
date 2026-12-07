@@ -25,6 +25,7 @@
         <div><label for="bd">Download speed (Mbps)</label><input id="bd" v-model.number="form.down" type="number" min="0.1" step="0.1" required /></div>
         <div><label for="bu">Upload speed (Mbps)</label><input id="bu" v-model.number="form.up" type="number" min="0.1" step="0.1" required /></div>
         <div><label for="sc">Device swap cooldown (hours)</label><input id="sc" v-model.number="form.cooldownH" type="number" min="0" step="1" /></div>
+        <div v-if="form.kind !== 'data'"><label for="aw">Ends if the device stays away (hours)</label><input id="aw" v-model="form.away" type="number" min="0" step="0.25" placeholder="auto" /><small>Auto: 1 hour for passes under a day of connected time, never for day, week and month passes. 0 = never.</small></div>
         <div><label for="fu">Fair-use daily limit (GB, optional)</label><input id="fu" v-model.number="form.fupGb" type="number" min="0" step="0.1" /></div>
         <div v-if="form.fupGb > 0"><label for="fs">Slowed speed after the limit</label><select id="fs" v-model="form.fup_speed_profile_id"><option v-for="s in profiles" :key="s.id" :value="s.id">{{ s.name }} · {{ speed(s.down_kbps) }} / {{ speed(s.up_kbps) }}</option></select></div>
       </div>
@@ -91,8 +92,8 @@ function soldAt(p) {
 function edit(p) {
   formError.value = ''; info.value = ''
   form.value = p
-    ? { id: p.id, name: p.name, kind: p.kind, price: p.price_kobo / 100, dur: toUnit(p.active_seconds || 3600), gb: p.data_bytes ? +(p.data_bytes / 1024 ** 3).toFixed(2) : 1, valid: toUnit(p.valid_seconds), devices: p.device_limit, down: p.down_kbps / 1000, up: p.up_kbps / 1000, cooldownH: p.swap_cooldown_s / 3600, fupGb: p.fup_daily_bytes ? +(p.fup_daily_bytes / 1024 ** 3).toFixed(2) : 0, fup_speed_profile_id: profiles.value[0]?.id, description: p.description || '', everywhere: !(p.sites && p.sites.length), picked: picks(p) }
-    : { id: null, name: '', kind: 'time', price: 200, dur: { count: 1, unit: 'day' }, gb: 5, valid: { count: 1, unit: 'day' }, devices: 1, down: 2, up: 2, cooldownH: 24, fupGb: 0, fup_speed_profile_id: profiles.value[0]?.id, description: '', everywhere: true, picked: picks(null) }
+    ? { id: p.id, name: p.name, kind: p.kind, price: p.price_kobo / 100, dur: toUnit(p.active_seconds || 3600), gb: p.data_bytes ? +(p.data_bytes / 1024 ** 3).toFixed(2) : 1, valid: toUnit(p.valid_seconds), devices: p.device_limit, down: p.down_kbps / 1000, up: p.up_kbps / 1000, cooldownH: p.swap_cooldown_s / 3600, away: p.abandon_after_s ? +(p.abandon_after_s / 3600).toFixed(2) : 0, fupGb: p.fup_daily_bytes ? +(p.fup_daily_bytes / 1024 ** 3).toFixed(2) : 0, fup_speed_profile_id: profiles.value[0]?.id, description: p.description || '', everywhere: !(p.sites && p.sites.length), picked: picks(p) }
+    : { id: null, name: '', kind: 'time', price: 200, dur: { count: 1, unit: 'day' }, gb: 5, valid: { count: 1, unit: 'day' }, devices: 1, down: 2, up: 2, cooldownH: 24, away: '', fupGb: 0, fup_speed_profile_id: profiles.value[0]?.id, description: '', everywhere: true, picked: picks(null) }
 }
 const plural = (d) => `${d.count} ${d.unit}${d.count === 1 ? '' : 's'}`
 const preview = computed(() => {
@@ -107,6 +108,7 @@ async function save() {
     name: f.name, kind: f.kind, price_kobo: Math.round(f.price * 100), description: f.description || undefined,
     duration: f.kind !== 'data' ? f.dur : undefined, data_bytes: f.kind !== 'time' ? Math.round(f.gb * 1024 ** 3) : undefined,
     valid_for: f.valid, device_limit: f.devices, swap_cooldown_s: Math.round(f.cooldownH * 3600),
+    abandon_after_seconds: f.away === '' || f.away == null ? undefined : Math.round(f.away * 3600),
     down_kbps: Math.round(f.down * 1000), up_kbps: Math.round(f.up * 1000),
     fup_daily_bytes: f.fupGb > 0 ? Math.round(f.fupGb * 1024 ** 3) : undefined, fup_speed_profile_id: f.fupGb > 0 ? f.fup_speed_profile_id : undefined,
   }

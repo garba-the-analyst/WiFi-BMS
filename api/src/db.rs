@@ -81,7 +81,7 @@ pub struct PlanRow {
 const PLAN_SELECT: &str = "
     SELECT p.id, p.name, p.kind::text AS kind, p.price_kobo, p.active_seconds, p.data_bytes,
            p.valid_seconds, p.activate_on_first_use, p.unused_expiry_seconds, p.device_limit,
-           p.swap_cooldown_s, p.active_threshold_bytes, p.idle_timeout_s, p.fup_daily_bytes,
+           p.swap_cooldown_s, p.active_threshold_bytes, p.idle_timeout_s, p.abandon_after_s, p.fup_daily_bytes,
            s.down_kbps, s.up_kbps, s.burst_down_kbps, s.burst_up_kbps,
            s.burst_threshold_kbps, s.burst_time_s, s.priority,
            f.down_kbps AS f_down_kbps, f.up_kbps AS f_up_kbps, f.burst_down_kbps AS f_burst_down_kbps,
@@ -118,6 +118,7 @@ fn plan_from(row: &PgRow) -> Result<PlanRow> {
         speed,
         active_threshold_bytes: row.try_get::<i32, _>("active_threshold_bytes")? as u64,
         idle_timeout_secs: row.try_get::<i32, _>("idle_timeout_s")? as u32,
+        abandon_after_secs: row.try_get::<Option<i32>, _>("abandon_after_s")?.map(|v| v as u32),
         fair_use,
     };
     plan.validate().map_err(|e| AppError::Internal(format!("stored plan is invalid: {e:?}")))?;
