@@ -103,6 +103,23 @@ pub struct OpenedPayment {
     pub gateway_ref: Option<String>,
 }
 
+/// A one-off bank account the customer pays into, shown on OUR page (no redirect to the provider).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferAccount {
+    pub bank_name: String,
+    pub account_number: String,
+    /// May be empty when the provider does not return one; the screen then omits the line.
+    pub account_name: String,
+    /// What the customer must send, in kobo (the provider's figure; normally equals the price).
+    pub amount_kobo: i64,
+    /// When the account stops accepting money, as the provider states it (ISO text), if it says.
+    pub expires_at: Option<String>,
+    /// Seconds the account stays valid from now, when known (drives the countdown on the page).
+    pub expires_in_secs: Option<i64>,
+    /// The provider's own id for this payment (Monnify `transactionReference`, Korapay `payment_reference`).
+    pub gateway_ref: Option<String>,
+}
+
 /// What a signed provider notification told us, after its signature was checked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WebhookAction {
@@ -141,6 +158,11 @@ pub trait Gateway: Send + Sync {
     /// Like `verify`, with identifiers the notification and our order carry.
     async fn verify_with(&self, secret: &str, reference: &str, _hint: &VerifyHint) -> Result<VerifiedTransaction> {
         self.verify(secret, reference).await
+    }
+    /// Open a payment as a one-off transfer account to show on our own page. Providers that cannot do this
+    /// say so here; callers only ask providers for which `gateways::supports_transfer` is true.
+    async fn open_transfer(&self, _req: InitializeRequest<'_>) -> Result<TransferAccount> {
+        Err(gw("this gateway cannot show a transfer account"))
     }
     /// A cheap authenticated call that proves the keys work. Returns a short note for the admin screen.
     async fn check(&self, _secret: &str) -> Result<String> {
@@ -213,6 +235,28 @@ impl Gateway for PaystackHttp {
         Ok(InitializedTransaction { authorization_url: url.to_string(), reference: req.reference.to_string() })
     }
 
+    async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
+        // Charge API "Pay with Transfer": a temporary account number for exactly this amount. The same
+        // `charge.success` webhook and Verify Transaction call confirm it as for any other Paystack payment.
+        let mut body = serde_json::json!({
+            "email": req.email,
+            "amount": req.amount_kobo.to_string(),
+            "reference": req.reference,
+            "metadata": req.metadata,
+            "bank_transfer": {},
+        });
+        if let Some(sub) = req.subaccount {
+            body["subaccount"] = sub.into();
+        }
+        let resp = self.client.post(format!("{}/charge", self.base)).bearer_auth(req.secret).json(&body).send().await.map_err(gw)?;
+        let status = resp.status();
+        let v: serde_json::Value = resp.json().await.map_err(gw)?;
+        if !status.is_success() || v["status"] != true {
+            return Err(gw(format!("paystack transfer rejected ({status}): {}", v["message"])));
+        }
+        parse_transfer(&v, req.amount_kobo)
+    }
+
     async fn refund(&self, secret: &str, reference: &str, amount_kobo: i64, note: &str) -> Result<RefundResult> {
         let body = serde_json::json!({ "transaction": reference, "amount": amount_kobo, "currency": "NGN", "merchant_note": note });
         let resp = self.client.post(format!("{}/refund", self.base)).bearer_auth(secret).json(&body).send().await.map_err(gw)?;
@@ -247,6 +291,23 @@ impl Gateway for PaystackHttp {
         }
         parse_verify(&v)
     }
+}
+
+/// Read Paystack's bank-transfer charge answer. Public so tests can feed it samples.
+pub fn parse_transfer(v: &serde_json::Value, amount_kobo: i64) -> Result<TransferAccount> {
+    let d = &v["data"];
+    let number = d["account_number"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| gw("paystack answered without an account number"))?;
+    let bank =
+        d["bank"]["name"].as_str().or_else(|| d["bank"].as_str()).filter(|s| !s.is_empty()).ok_or_else(|| gw("paystack answered without a bank name"))?;
+    Ok(TransferAccount {
+        bank_name: bank.to_string(),
+        account_number: number.to_string(),
+        account_name: d["account_name"].as_str().unwrap_or_default().to_string(),
+        amount_kobo,
+        expires_at: d["account_expires_at"].as_str().map(str::to_string),
+        expires_in_secs: None,
+        gateway_ref: None,
+    })
 }
 
 /// Turn Paystack's verify answer into our type. Public so tests can feed it samples.
@@ -318,5 +379,14 @@ mod tests {
         assert_eq!(t.fees_kobo, 0);
         assert_eq!(t.channel.as_deref(), Some("bank_transfer"));
         assert!(parse_verify(&serde_json::json!({"data": {}})).is_err());
+    }
+
+    #[test]
+    fn the_transfer_charge_answer_becomes_an_account() {
+        let v = serde_json::json!({"status":true,"data":{"reference":"ord_X","status":"pending_bank_transfer","account_number":"9988776655","account_name":"Paystack-Titan","bank":{"name":"Wema Bank","slug":"wema-bank"},"account_expires_at":"2026-12-07T10:00:00Z"}});
+        let t = parse_transfer(&v, 50_000).unwrap();
+        assert_eq!((t.bank_name.as_str(), t.account_number.as_str(), t.amount_kobo), ("Wema Bank", "9988776655", 50_000));
+        assert_eq!(t.expires_at.as_deref(), Some("2026-12-07T10:00:00Z"));
+        assert!(parse_transfer(&serde_json::json!({"status":true,"data":{"account_number":"1"}}), 1).is_err(), "no bank name: refused");
     }
 }

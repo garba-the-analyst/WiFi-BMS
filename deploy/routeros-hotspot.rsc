@@ -7,6 +7,12 @@
 /ip hotspot walled-garden add dst-host=wifi.waste2light.com
 /ip hotspot walled-garden add dst-host=*.paystack.com
 /ip hotspot walled-garden add dst-host=*.paystack.co
+# Hosted card pages of the other providers (only used when a customer pays by card through them; bank transfer
+# stays on our own page and needs none of these). Safe to leave out the providers you do not use.
+/ip hotspot walled-garden add dst-host=*.flutterwave.com
+/ip hotspot walled-garden add dst-host=*.monnify.com
+/ip hotspot walled-garden add dst-host=*.korapay.com
+/ip hotspot walled-garden add dst-host=*.bachs.io
 # Enable REST for DHCP hints (optional): /ip service enable www-ssl
 
 # FastTrack makes packets skip the hotspot counters AND the speed-limit queues, so per-customer usage is

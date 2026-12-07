@@ -30,7 +30,7 @@
     </div>
     <p v-else-if="!loading && !error" class="muted">No plans are on sale right now.</p>
 
-    <form v-if="picked" class="card stack" style="margin-top:16px" @submit.prevent="pay">
+    <form v-if="picked && !transfer" class="card stack" style="margin-top:16px" @submit.prevent>
       <h2>Pay for {{ picked.name }}</h2>
       <div>
         <label for="phone">Your phone number</label>
@@ -42,9 +42,15 @@
         <input id="email" v-model="email" type="email" autocomplete="email" placeholder="you@example.com" />
       </div>
       <Notice :text="payError" kind="bad" />
-      <button class="btn block" :disabled="paying">{{ paying ? 'Opening checkout…' : 'Pay ' + naira(picked.price_kobo) }}</button>
-      <p class="muted small" style="margin:0;text-align:center">Secure payment by Paystack. Card, bank transfer or USSD.</p>
+      <div class="stack" v-if="!transfer">
+        <button class="btn block" type="button" :disabled="paying" @click="pay('transfer')">{{ paying === 'transfer' ? 'Getting your account…' : 'Pay ' + naira(picked.price_kobo) + ' by bank transfer' }}</button>
+        <button class="btn ghost block" type="button" :disabled="paying" @click="pay('card')">{{ paying === 'card' ? 'Opening secure card form…' : 'Pay by card' }}</button>
+        <p class="muted small" style="margin:0;text-align:center">Transfer from any bank or wallet app. Your card details are handled by a secure payment box and never stored here.</p>
+      </div>
     </form>
+    <div v-if="picked && transfer" class="card" style="margin-top:16px">
+      <TransferPay :reference="transferRef" :transfer="transfer" @paid="router.push('/order/' + transferRef)" @restart="transfer = null" />
+    </div>
     <p class="muted small" style="margin-top:20px;text-align:center">Something wrong? <router-link to="/help">Report a problem</router-link><span v-if="site?.support_phone"> · Call {{ site.support_phone }}</span></p>
   </div>
 </template>
@@ -55,11 +61,16 @@ import { portal, config } from '../api'
 import { hotspot } from '../hotspot'
 import { naira, duration, bytes, speed, plausiblePhone } from '../format'
 import Notice from '../components/Notice.vue'
+import TransferPay from '../components/TransferPay.vue'
+import { openCard } from '../pay'
+import { useRouter } from 'vue-router'
 
 const cfg = config()
 const site = ref(null)
 const plans = ref([]), picked = ref(null), loading = ref(true), error = ref('')
-const phone = ref(''), email = ref(''), paying = ref(false), payError = ref('')
+const router = useRouter()
+const phone = ref(''), email = ref(''), paying = ref(''), payError = ref('')
+const transfer = ref(null), transferRef = ref('')
 
 function describe(p) {
   const parts = []
@@ -77,14 +88,18 @@ onMounted(async () => {
   try { plans.value = await portal.plans(slug) } catch (e) { error.value = e.message } finally { loading.value = false }
 })
 
-async function pay() {
+async function pay(method) {
   payError.value = ''
   if (!plausiblePhone(phone.value)) { payError.value = 'Enter a valid phone number, like 0801 234 5678.'; return }
-  paying.value = true
+  paying.value = method
   try {
-    const o = await portal.order({ site: hotspot()?.site || cfg.site, plan_id: picked.value.id, phone: phone.value, email: email.value || undefined })
+    const o = await portal.order({ site: hotspot()?.site || cfg.site, plan_id: picked.value.id, phone: phone.value, email: email.value || undefined, method })
     try { localStorage.setItem('bms_last_order', o.reference) } catch { /* ignore */ }
-    window.location.assign(o.authorization_url)
-  } catch (e) { payError.value = e.message; paying.value = false }
+    if (o.transfer) { transferRef.value = o.reference; transfer.value = o.transfer; return }
+    // Card: the secure box opens on this page. When the customer finishes, or closes it, go to the order page,
+    // which confirms the payment (or shows "still waiting") either way.
+    const r = await openCard(o.authorization_url)
+    if (r !== 'redirected') router.push('/order/' + o.reference)
+  } catch (e) { payError.value = e.message } finally { paying.value = '' }
 }
 </script>

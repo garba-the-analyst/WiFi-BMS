@@ -261,7 +261,7 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
     let v: Value = sqlx::query_scalar(&format!(
         "SELECT jsonb_build_object(
            'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
-           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with IN ('paystack','bachs','flutterwave','monnify') AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
+           'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with IN ('paystack','bachs','flutterwave','monnify','korapay') AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
            'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}),
            'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'{so}),
            'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'{so}),

@@ -55,7 +55,7 @@ Test a restore. The `audit_log` hash chain survives a restore; verify with `/adm
 ```bash
 cd ~/wifi-bms && git pull
 docker compose build api caddy            # caddy rebuilds the web app (live graphs, gateways screen)
-docker compose --profile tools run --rm migrate   # applies 0009 (gateways) and 0010 (link totals); safe to re-run
+docker compose --profile tools run --rm migrate   # applies 0009 (gateways), 0010 (link totals), 0011 (Korapay, transfer bookkeeping); skips ones already applied
 docker compose up -d api caddy
 curl -s https://<host>/healthz            # ok
 ```
@@ -64,6 +64,8 @@ After the upgrade: sign in, open **Payment gateways** (Paystack shows as before)
 Then update each site PC: `git pull`, rebuild and reinstall the site agent (`docs/site-setup.md`), `sudo systemctl restart site-agent`,
 and run `/ip firewall filter disable [find action=fasttrack-connection]` on the router if usage looked too low
 (`docs/troubleshooting.md` section 11). Roll back by checking out the previous commit and rebuilding; the new tables are ignored by old code.
+
+Router (walled garden, so card pages of other providers load before login): paste the four `*.flutterwave.com`/`*.monnify.com`/`*.korapay.com`/`*.bachs.io` lines from `deploy/routeros-hotspot.rsc` (they are additive).
 
 WebSockets: nothing to configure in Caddy. Cloudflare must have WebSockets on (default). The CSP in `deploy/Caddyfile`
 already allows `wss://$PUBLIC_HOST`.
