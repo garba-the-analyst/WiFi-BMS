@@ -63,7 +63,7 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, f: Filter) -> Resu
     let a = authenticate(st, tenant, h, Perm::ErrorsView).await?;
     check(&f)?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let v: Value = sqlx::query_scalar(&format!("SELECT COALESCE(jsonb_agg(t ORDER BY t.id DESC), '[]'::jsonb) FROM ({LIST_SQL}) t"))
+    let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COALESCE(jsonb_agg(t ORDER BY t.id DESC), '[]'::jsonb) FROM ({LIST_SQL}) t")))
         .bind(f.source.as_deref())
         .bind(f.severity.as_deref())
         .bind(f.state.as_deref())

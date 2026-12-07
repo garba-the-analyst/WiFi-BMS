@@ -211,10 +211,10 @@ impl World {
     }
 
     async fn scalar_text(&self, sql: &str, bind: &str) -> Option<String> {
-        sqlx::query_scalar(sql).bind(bind).fetch_optional(&self.admin).await.unwrap().flatten()
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(bind).fetch_optional(&self.admin).await.unwrap().flatten()
     }
     async fn count(&self, sql: &str, bind: &str) -> i64 {
-        sqlx::query_scalar(sql).bind(bind).fetch_one(&self.admin).await.unwrap()
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(bind).fetch_one(&self.admin).await.unwrap()
     }
 }
 

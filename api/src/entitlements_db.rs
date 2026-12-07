@@ -92,7 +92,7 @@ pub async fn load_usable_for_update(conn: &mut PgConnection, subject: Subject) -
         Subject::Account(i) => ("account_id", i),
         Subject::Code(i) => ("access_code_id", i),
     };
-    let rows = sqlx::query(&format!("{SELECT} WHERE {col} = $1 AND status IN ('pending', 'active') ORDER BY expires_at, granted_at FOR UPDATE"))
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE {col} = $1 AND status IN ('pending', 'active') ORDER BY expires_at, granted_at FOR UPDATE")))
         .bind(id)
         .fetch_all(conn)
         .await?;
@@ -100,7 +100,7 @@ pub async fn load_usable_for_update(conn: &mut PgConnection, subject: Subject) -
 }
 
 pub async fn load_for_update(conn: &mut PgConnection, id: Uuid) -> Result<Loaded> {
-    let row = sqlx::query(&format!("{SELECT} WHERE id = $1 FOR UPDATE")).bind(id).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE id = $1 FOR UPDATE"))).bind(id).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
     from_row(&row)
 }
 

@@ -250,7 +250,7 @@ pub(crate) async fn site_clause(conn: &mut PgConnection, site: Option<&str>, col
 }
 
 async fn json_of(conn: &mut PgConnection, sql: &str) -> Result<Value> {
-    Ok(sqlx::query_scalar::<_, Value>(&format!("SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM ({sql}) t")).fetch_one(conn).await?)
+    Ok(sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(format!("SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM ({sql}) t"))).fetch_one(conn).await?)
 }
 
 pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<&str>, site: Option<&str>) -> Result<Value> {
@@ -258,7 +258,7 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
     let (interval, _) = range_of(range)?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let so = site_clause(&mut tx, site, "site_id").await?;
-    let v: Value = sqlx::query_scalar(&format!(
+    let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
            'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
            'cash_in_kobo',    COALESCE((SELECT sum(amount_kobo) FROM orders WHERE paid_with IN ('paystack','bachs','flutterwave','monnify','korapay') AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
@@ -274,7 +274,7 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
            'tether_flags',    (SELECT count(*) FROM tethering_flags WHERE ts > now() - interval '{interval}'),
            'wallet_float_kobo', COALESCE((SELECT sum(amount_kobo) FROM wallet_ledger), 0)
          )"
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -569,7 +569,7 @@ pub async fn save_plan(st: &AppState, tenant: &str, h: &HeaderMap, id: Option<Uu
                     device_limit=$9, swap_cooldown_s=$10, speed_profile_id=$11, fup_daily_bytes=$12, fup_speed_profile_id=$13, description=$14";
     let plan_id = match id {
         Some(id) => {
-            let n = sqlx::query(&format!("UPDATE plans SET {sql_vals} WHERE id = $1 AND NOT is_special")).bind(id).bind(p.name.trim()).bind(&p.kind).bind(p.price_kobo).bind(active_seconds).bind(data_bytes)
+            let n = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE plans SET {sql_vals} WHERE id = $1 AND NOT is_special"))).bind(id).bind(p.name.trim()).bind(&p.kind).bind(p.price_kobo).bind(active_seconds).bind(data_bytes)
                 .bind(valid_seconds).bind(p.activate_on_first_use).bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description)
                 .execute(&mut *tx).await.map_err(plan_db_err)?;
             if n.rows_affected() == 0 {

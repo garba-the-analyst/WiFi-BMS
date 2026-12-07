@@ -123,30 +123,36 @@ fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
-/// Store one event. Best effort: never returns an error.
-pub async fn record(pool: &PgPool, tenant: Uuid, ev: NewEvent) {
+/// Insert one event on an existing connection or transaction.
+async fn insert_event(conn: &mut sqlx::PgConnection, tenant: Uuid, ev: &NewEvent) -> crate::error::Result<()> {
     let hint = hint_for(&ev.code);
     let fp = fingerprint(ev.source, &ev.code, &ev.message);
+    sqlx::query(
+        "INSERT INTO error_events (tenant_id, source, severity, code, message, details, hint, fingerprint, request_id, site_id, node_id, admin_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+    )
+    .bind(tenant)
+    .bind(ev.source)
+    .bind(ev.severity)
+    .bind(clip(&ev.code, 80))
+    .bind(clip(&ev.message, 1000))
+    .bind(&ev.details)
+    .bind(hint)
+    .bind(&fp)
+    .bind(ev.request_id.as_deref())
+    .bind(ev.site_id)
+    .bind(ev.node_id)
+    .bind(ev.admin_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Store one event. Best effort: never returns an error.
+pub async fn record(pool: &PgPool, tenant: Uuid, ev: NewEvent) {
     let result = async {
         let mut tx = tenant_tx(pool, tenant).await?;
-        sqlx::query(
-            "INSERT INTO error_events (tenant_id, source, severity, code, message, details, hint, fingerprint, request_id, site_id, node_id, admin_id)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
-        )
-        .bind(tenant)
-        .bind(ev.source)
-        .bind(ev.severity)
-        .bind(clip(&ev.code, 80))
-        .bind(clip(&ev.message, 1000))
-        .bind(&ev.details)
-        .bind(hint)
-        .bind(&fp)
-        .bind(ev.request_id.as_deref())
-        .bind(ev.site_id)
-        .bind(ev.node_id)
-        .bind(ev.admin_id)
-        .execute(&mut *tx)
-        .await?;
+        insert_event(&mut tx, tenant, &ev).await?;
         tx.commit().await?;
         Ok::<(), crate::error::AppError>(())
     }
@@ -226,6 +232,10 @@ pub async fn watch_once(pool: &PgPool) -> crate::error::Result<()> {
     let tenants: Vec<Uuid> = sqlx::query_scalar("SELECT all_tenant_ids()").fetch_all(pool).await?;
     for t in tenants {
         let mut tx = tenant_tx(pool, t).await?;
+        // Only one watcher may decide who is offline at a time. The lock lives until this transaction
+        // commits, so a second watcher (a manual call in tests, or a second process) sees the events
+        // this one wrote instead of writing a duplicate.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('wifi-bms-watch-nodes'))").execute(&mut *tx).await?;
         // Sites whose agent has reported at least once (agent_up) and has now been silent for 5+ minutes
         // with no offline event since its last report.
         let offline: Vec<(Uuid, String, String)> = sqlx::query_as(
@@ -248,28 +258,21 @@ pub async fn watch_once(pool: &PgPool) -> crate::error::Result<()> {
         .fetch_all(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM error_events WHERE ts < now() - make_interval(days => $1)").bind(RETENTION_DAYS).execute(&mut *tx).await?;
-        tx.commit().await?;
-        crate::netmon::sweep(pool, t).await?;
+        // Write the events in the same transaction as the decision, while the advisory lock is held.
         for (site, name, last) in offline {
-            record(
-                pool,
-                t,
-                NewEvent::new("hardware", "critical", "hardware.node_offline", format!("Site agent at {name} has stopped reporting"))
-                    .site(site)
-                    .details(json!({ "site": name, "last_seen": last })),
-            )
-            .await;
+            let ev = NewEvent::new("hardware", "critical", "hardware.node_offline", format!("Site agent at {name} has stopped reporting"))
+                .site(site)
+                .details(json!({ "site": name, "last_seen": last }));
+            insert_event(&mut tx, t, &ev).await?;
         }
         for (site, name) in back {
-            record(
-                pool,
-                t,
-                NewEvent::new("hardware", "info", "hardware.node_recovered", format!("Site agent at {name} is reporting again"))
-                    .site(site)
-                    .details(json!({ "site": name })),
-            )
-            .await;
+            let ev = NewEvent::new("hardware", "info", "hardware.node_recovered", format!("Site agent at {name} is reporting again"))
+                .site(site)
+                .details(json!({ "site": name }));
+            insert_event(&mut tx, t, &ev).await?;
         }
+        tx.commit().await?;
+        crate::netmon::sweep(pool, t).await?;
     }
     Ok(())
 }

@@ -358,12 +358,12 @@ pub async fn ingest(st: &AppState, headers: &HeaderMap, req: DevicesIn) -> Resul
 /// agent itself is alive, and old data.
 pub async fn sweep(pool: &PgPool, tenant: Uuid) -> Result<()> {
     let mut tx = tenant_tx(pool, tenant).await?;
-    let gone = sqlx::query(&format!(
+    let gone = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE net_devices d SET alert_state = 'offline'
           WHERE d.alert_state <> 'offline' AND d.reported_at < now() - interval '{STALE_MINUTES} minutes'
             AND EXISTS (SELECT 1 FROM metrics m WHERE m.site_id = d.site_id AND m.metric = 'agent_up' AND m.ts > now() - interval '{STALE_MINUTES} minutes')
         RETURNING d.dev_key, d.name, d.kind, d.site_id, d.ip, d.reported_at::text AS last, (SELECT s.name FROM sites s WHERE s.id = d.site_id) AS site"
-    ))
+    )))
     .fetch_all(&mut *tx)
     .await?;
     sqlx::query("DELETE FROM net_device_samples WHERE ts < now() - make_interval(days => $1)").bind(SAMPLE_DAYS).execute(&mut *tx).await?;
@@ -407,7 +407,7 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
     let pat = format!("%{}%", q.unwrap_or("").trim().replace(['%', '_'], ""));
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let so = crate::admin::site_clause(&mut tx, site, "d.site_id").await?;
-    let devices: Value = sqlx::query_scalar(&format!(
+    let devices: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'kind_order' ORDER BY t.site, t.kind_order, t.name), '[]'::jsonb) FROM (
            SELECT d.id, s.name AS site, s.slug AS site_slug, d.name, d.kind, CASE d.kind WHEN 'controller' THEN 0 WHEN 'router' THEN 1 WHEN 'cpe' THEN 2 WHEN 'ap' THEN 3 WHEN 'switch' THEN 4 ELSE 5 END AS kind_order,
                   d.model, d.mac, d.ip, d.firmware, d.peer, {EFFECTIVE_STATUS} AS status, {EFFECTIVE_REASONS} AS reasons,
@@ -416,7 +416,7 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
              FROM net_devices d JOIN sites s ON s.id = d.site_id
             WHERE ($1::text IS NULL OR {EFFECTIVE_STATUS} = $1) AND ($2::text IS NULL OR d.kind = $2){so}
               AND (d.name ILIKE $3 OR COALESCE(d.label, '') ILIKE $3 OR COALESCE(d.ip, '') ILIKE $3 OR COALESCE(d.mac, '') ILIKE $3 OR COALESCE(d.model, '') ILIKE $3)) t"
-    ))
+    )))
     .bind(status)
     .bind(kind)
     .bind(pat)
@@ -427,12 +427,10 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
     let count = |s: &str| arr.iter().filter(|d| d["status"] == s).count();
     // A customer appears on the router's hotspot list and on the AP they hang off: count each once.
     // Use the access points when at least one of them can actually report its clients; an AP that is only
-    // pinged reports nothing, so in that case the router's wider view is the best figure there is. Taking the
-    // larger of the two avoids under-counting when a controller only covers part of the network.
+    // pinged reports nothing, so in that case the router's wider view is the best figure there is.
     let sum = |kind: &str| arr.iter().filter(|d| d["kind"] == kind).map(|d| d["clients_count"].as_i64().unwrap_or(0)).sum::<i64>();
     let ap_reports = arr.iter().any(|d| d["kind"] == "ap" && !d["clients_count"].is_null());
-    let (ap_clients, router_clients) = (sum("ap"), sum("router"));
-    let clients = if ap_reports { ap_clients.max(router_clients) } else { router_clients };
+    let clients = if ap_reports { sum("ap") } else { sum("router") };
     Ok(
         json!({ "summary": { "online": count("online"), "degraded": count("degraded"), "offline": count("offline"), "total": arr.len(), "clients_on_aps": clients }, "devices": devices }),
     )
@@ -441,13 +439,13 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
 pub async fn detail(st: &AppState, tenant: &str, h: &HeaderMap, id: Uuid) -> Result<Value> {
     let a = authenticate(st, tenant, h, Perm::Devices).await?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let device: Option<Value> = sqlx::query_scalar(&format!(
+    let device: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT to_jsonb(t) FROM (
            SELECT d.id, s.name AS site, d.dev_key, d.name, d.kind, d.model, d.mac, d.ip, d.firmware, d.peer, {EFFECTIVE_STATUS} AS status, {EFFECTIVE_REASONS} AS reasons,
                   d.uptime_s, d.cpu_pct, d.mem_pct, d.signal_dbm, d.noise_dbm, d.link_quality_pct, d.tx_mbps, d.rx_mbps, d.channel, d.util_pct, d.latency_ms, d.loss_pct,
                   d.clients_count, d.details, d.first_seen_at, d.last_seen_at, d.reported_at, d.site_id, d.label, d.location, d.notes
              FROM net_devices d JOIN sites s ON s.id = d.site_id WHERE d.id = $1) t"
-    ))
+    )))
     .bind(id)
     .fetch_optional(&mut *tx)
     .await?;

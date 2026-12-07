@@ -161,7 +161,7 @@ fn webhook(w: &World, reference: &str, secret_for_signature: &str) -> Request<Bo
 }
 
 async fn count(w: &World, sql: &str, bind: Uuid) -> i64 {
-    sqlx::query_scalar(sql).bind(bind).fetch_one(&w.admin).await.unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).bind(bind).fetch_one(&w.admin).await.unwrap()
 }
 
 #[tokio::test]

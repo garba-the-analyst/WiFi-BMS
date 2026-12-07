@@ -121,7 +121,7 @@ pub async fn summary(st: &AppState, tenant: &str, h: &HeaderMap, site: Option<&s
                  FROM net_flows f JOIN sites s ON s.id = f.site_id WHERE {w} ORDER BY f.ts DESC LIMIT 100) t),
            'retention_days', {FLOW_DAYS})"
     );
-    let v: Value = sqlx::query_scalar(&sql).fetch_one(&mut *tx).await?;
+    let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(v)
 }

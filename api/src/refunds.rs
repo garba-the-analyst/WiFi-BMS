@@ -113,7 +113,7 @@ pub async fn list_orders(
     let pat = format!("%{}%", q.unwrap_or("").trim().replace(['%', '_'], ""));
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let so = crate::admin::site_clause(&mut tx, site, "o.site_id").await?;
-    let v: Value = sqlx::query_scalar(&format!(
+    let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
            SELECT o.id, o.reference, s.name AS site, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
                   COALESCE(p.name, 'Wallet top-up') AS plan,
@@ -121,7 +121,7 @@ pub async fn list_orders(
              FROM orders o LEFT JOIN plans p ON p.id = o.plan_id LEFT JOIN sites s ON s.id = o.site_id
             WHERE ($1::text IS NULL OR o.status::text = $1) AND (o.reference ILIKE $2 OR COALESCE(o.phone, '') ILIKE $2){so}
             ORDER BY o.created_at DESC LIMIT $3 OFFSET $4) t",
-    ))
+    )))
     .bind(status)
     .bind(pat)
     .bind(limit.unwrap_or(50).clamp(1, 200))

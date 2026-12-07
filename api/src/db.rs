@@ -126,13 +126,13 @@ fn plan_from(row: &PgRow) -> Result<PlanRow> {
 
 /// Load one plan (any state). Used when fulfilling a paid order.
 pub async fn load_plan(conn: &mut PgConnection, plan_id: Uuid) -> Result<PlanRow> {
-    let row = sqlx::query(&format!("{PLAN_SELECT} WHERE p.id = $1")).bind(plan_id).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!("{PLAN_SELECT} WHERE p.id = $1"))).bind(plan_id).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
     plan_from(&row)
 }
 
 /// Plans a customer may buy right now, cheapest first.
 pub async fn list_active_plans(conn: &mut PgConnection) -> Result<Vec<PlanRow>> {
-    let rows = sqlx::query(&format!("{PLAN_SELECT} WHERE p.is_active ORDER BY p.price_kobo, p.name")).fetch_all(conn).await?;
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!("{PLAN_SELECT} WHERE p.is_active ORDER BY p.price_kobo, p.name"))).fetch_all(conn).await?;
     rows.iter().map(plan_from).collect()
 }
 
