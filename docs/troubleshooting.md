@@ -373,6 +373,23 @@ absolute counter values, and the platform stores the difference.
   tests; do not add fields to it for this.
 - Tests: `cargo test -p platform-api --lib live` (unit) and `api/tests/live_monitoring.rs` (real database + real socket).
 
+## 14. Customer paid by transfer but the plan did not activate
+
+1. Ask for the **order reference** (shown on the payment page, `ord_...`). Admin → Orders: status `pending` means nothing was
+   confirmed yet; `refund_flagged` means the amount did not match (see Payments needing review).
+2. The customer can press **I have sent the money**; that asks the provider directly (`POST /v1/t/<tenant>/orders/<ref>/check`,
+   20 per minute per order). If the provider says paid, access is granted at once.
+3. Still `pending`: Admin → Payment gateways → the provider's card shows failures and the last error. A webhook that never
+   arrives is usually a wrong webhook URL or secret in the provider's dashboard (docs/payments.md). Server log lines:
+   `payment.webhook_rejected` (bad signature/secret), `payment not confirmed yet` (provider says not paid).
+4. A transfer of a **different amount** is never granted automatically. Refund it or top up the difference by agreement.
+5. `bank transfer is not available right now` on the portal: no enabled provider supports transfer, or all of them failed.
+   Enable Paystack, Flutterwave, Monnify or Korapay with working keys; check **Test keys**.
+6. Card box does not open on the portal: the browser console says "Content Security Policy". Confirm `deploy/Caddyfile` allows
+   `https://js.paystack.co` (script) and `https://checkout.paystack.com` (frame), then `docker compose up -d --build caddy`.
+   If the script is blocked the portal falls back to the hosted page by itself. On the hotspot, the provider hosts must be in the
+   walled garden before login.
+
 ## Quick triage checklist
 
 1. `systemctl is-active freeradius site-agent`

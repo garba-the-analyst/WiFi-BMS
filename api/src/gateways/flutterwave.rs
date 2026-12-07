@@ -22,7 +22,9 @@ use serde_json::{json, Value};
 
 use super::{creds_fields, ct_eq, json_amount_to_kobo, kobo_to_decimal};
 use crate::error::{AppError, Result};
-use crate::paystack::{gw, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, RefundResult, VerifiedTransaction, VerifyHint, WebhookAction};
+use crate::paystack::{
+    gw, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, RefundResult, TransferAccount, VerifiedTransaction, VerifyHint, WebhookAction,
+};
 
 pub struct FlutterwaveHttp {
     client: reqwest::Client,
@@ -81,6 +83,29 @@ pub fn parse_verify(v: &Value) -> Result<VerifiedTransaction> {
     })
 }
 
+/// Read Flutterwave's bank-transfer charge answer (`meta.authorization`). Public so tests can feed it samples.
+pub fn parse_transfer(v: &Value, asked_kobo: i64) -> Result<TransferAccount> {
+    let a = &v["meta"]["authorization"];
+    let number = a["transfer_account"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| gw("flutterwave answered without an account number"))?;
+    let bank = a["transfer_bank"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| gw("flutterwave answered without a bank name"))?;
+    // The amount to send is the provider's figure when it gives one, but never less than the price: an
+    // account that expects a smaller amount would let a short payment look right on screen.
+    let amount = json_amount_to_kobo(&a["transfer_amount"]).unwrap_or(asked_kobo);
+    if amount < asked_kobo {
+        return Err(gw("flutterwave asked for less than the price; refusing to show that account"));
+    }
+    let exp = a["account_expiration"].as_str().filter(|s| !s.is_empty() && *s != "N/A").map(str::to_string);
+    Ok(TransferAccount {
+        bank_name: bank.to_string(),
+        account_number: number.to_string(),
+        account_name: String::new(),
+        amount_kobo: amount,
+        expires_at: exp,
+        expires_in_secs: Some(3600),
+        gateway_ref: None,
+    })
+}
+
 #[async_trait]
 impl Gateway for FlutterwaveHttp {
     async fn initialize(&self, req: InitializeRequest<'_>) -> Result<InitializedTransaction> {
@@ -108,6 +133,25 @@ impl Gateway for FlutterwaveHttp {
         }
         let link = v["data"]["link"].as_str().ok_or_else(|| gw("flutterwave answered without a payment link"))?;
         Ok(OpenedPayment { authorization_url: link.to_string(), gateway_ref: None })
+    }
+
+    async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
+        let (secret_key, _) = keys(req.secret)?;
+        let body = json!({
+            "tx_ref": req.reference,
+            "amount": kobo_to_decimal(req.amount_kobo),
+            "currency": req.currency,
+            "email": req.email,
+            "meta": req.metadata,
+            "bank_transfer_options": { "expires": 3600 },
+        });
+        let resp = self.client.post(format!("{}/charges?type=bank_transfer", self.base)).bearer_auth(&secret_key).json(&body).send().await.map_err(gw)?;
+        let status = resp.status();
+        let v: Value = resp.json().await.map_err(gw)?;
+        if !status.is_success() || v["status"] != "success" {
+            return Err(gw(format!("flutterwave transfer rejected ({status}): {}", v["message"])));
+        }
+        parse_transfer(&v, req.amount_kobo)
     }
 
     async fn check(&self, secret: &str) -> Result<String> {
@@ -236,5 +280,17 @@ mod tests {
     fn credentials_need_both_fields() {
         assert!(keys(r#"{"p":"flutterwave","secret_key":"k"}"#).is_err());
         assert!(keys(CREDS).is_ok());
+    }
+
+    #[test]
+    fn the_transfer_answer_becomes_an_account_and_never_shows_a_smaller_amount() {
+        let v = json!({"status":"success","meta":{"authorization":{"transfer_account":"7824822527","transfer_bank":"Sterling bank","transfer_amount":500,"account_expiration":"N/A","mode":"banktransfer"}}});
+        let t = parse_transfer(&v, 50_000).unwrap();
+        assert_eq!((t.account_number.as_str(), t.bank_name.as_str(), t.amount_kobo, t.expires_at.clone()), ("7824822527", "Sterling bank", 50_000, None));
+        let fee = json!({"status":"success","meta":{"authorization":{"transfer_account":"1","transfer_bank":"B","transfer_amount":507.5}}});
+        assert_eq!(parse_transfer(&fee, 50_000).unwrap().amount_kobo, 50_750);
+        let low = json!({"status":"success","meta":{"authorization":{"transfer_account":"1","transfer_bank":"B","transfer_amount":5}}});
+        assert!(parse_transfer(&low, 50_000).is_err(), "an account that expects less than the price is refused");
+        assert!(parse_transfer(&json!({"status":"success","meta":{}}), 1).is_err());
     }
 }

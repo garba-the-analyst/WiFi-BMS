@@ -55,7 +55,8 @@ let timer = null, tries = 0
 
 async function check() {
   try {
-    order.value = await portal.orderStatus(props.reference)
+    // Webhooks normally confirm within seconds; every 4th look also asks the provider directly, in case one was lost.
+    order.value = tries > 0 && tries % 4 === 0 ? await portal.orderCheck(props.reference).catch(() => portal.orderStatus(props.reference)) : await portal.orderStatus(props.reference)
     const s = order.value.status
     if (s === 'provisioned' || s === 'paid') { state.value = 'ready'; stop(); loadRefund() }
     else if (s === 'refunded') { state.value = 'refunded'; stop() }

@@ -11,6 +11,12 @@
 /ip hotspot walled-garden add dst-host=*.paystack.co
 /ip hotspot walled-garden add dst-host=js.paystack.co
 /ip hotspot walled-garden add dst-host=checkout.paystack.com
+# Hosted card pages of the other providers (only used when a customer pays by card through them; bank transfer
+# stays on our own page and needs none of these). Safe to leave out the providers you do not use.
+/ip hotspot walled-garden add dst-host=*.flutterwave.com
+/ip hotspot walled-garden add dst-host=*.monnify.com
+/ip hotspot walled-garden add dst-host=*.korapay.com
+/ip hotspot walled-garden add dst-host=*.bachs.io
 # The router's built-in hotspot login page (hotspot/login.html) handles the
 # operating system's captive-portal check. That is what opens the portal on a
 # phone; no per-phone DNS, VPN or mobile-data change is needed.

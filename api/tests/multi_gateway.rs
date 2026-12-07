@@ -16,7 +16,7 @@ use platform_api::error::{AppError, Result};
 use platform_api::gateways::{bachs, now_unix, provider_of, MultiGateway};
 use platform_api::http::router;
 use platform_api::paystack::{
-    sign, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, RefundResult, VerifiedTransaction, VerifyHint, WebhookAction,
+    sign, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, RefundResult, TransferAccount, VerifiedTransaction, VerifyHint, WebhookAction,
 };
 use platform_api::secrets::MasterKey;
 use platform_api::{AppState, Config};
@@ -76,6 +76,21 @@ impl Gateway for Fake {
         let reference = req.reference.to_string();
         let i = self.initialize(req).await?;
         Ok(OpenedPayment { authorization_url: i.authorization_url, gateway_ref: if p == "bachs" { Some(format!("chk_{reference}")) } else { None } })
+    }
+    async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
+        let p = provider_of(req.secret);
+        if self.down.lock().unwrap().contains(&p) {
+            return Err(AppError::Gateway(format!("{p} is down")));
+        }
+        Ok(TransferAccount {
+            bank_name: "Test Bank".into(),
+            account_number: "0123456789".into(),
+            account_name: "Wi-Fi Collections".into(),
+            amount_kobo: req.amount_kobo,
+            expires_at: None,
+            expires_in_secs: Some(1800),
+            gateway_ref: if p == "monnify" { Some(format!("MNFY|{}", req.reference)) } else { None },
+        })
     }
     async fn verify(&self, _secret: &str, reference: &str) -> Result<VerifiedTransaction> {
         self.answers.lock().unwrap().get(reference).cloned().ok_or_else(|| AppError::Gateway("unknown transaction".into()))
@@ -465,4 +480,108 @@ async fn smart_routing_demotes_a_failing_provider_and_the_owner_can_switch_modes
     assert_eq!(w.call("PUT", "/admin/gateway-routing", Some(&owner), Some(json!({ "routing": "priority" }))).await.0, StatusCode::OK);
     assert!(w.order().await.1["authorization_url"].as_str().unwrap().starts_with("https://paystack.test/"));
     assert_eq!(w.call("PUT", "/admin/gateway-routing", Some(&owner), Some(json!({ "routing": "chaos" }))).await.0, StatusCode::BAD_REQUEST);
+}
+
+const FLW_CREDS: &str = r#"{"p":"flutterwave","secret_key":"FLWSECK_TEST-abc","secret_hash":"a-long-random-hash-value"}"#;
+
+impl World {
+    async fn order_with(&self, method: &str) -> (StatusCode, Value) {
+        self.call("POST", "/orders", None, Some(json!({ "site": "site-1", "plan_id": self.plan_id, "phone": "08031112222", "method": method }))).await
+    }
+    async fn add_flutterwave(&self) {
+        sqlx::query("INSERT INTO tenant_gateways (tenant_id, provider, priority, creds_enc) VALUES ($1, 'flutterwave', 3, $2)")
+            .bind(self.tenant)
+            .bind(self.key.encrypt(FLW_CREDS).unwrap())
+            .execute(&self.admin)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn paying_by_transfer_stays_on_our_page_and_confirms_by_checking_with_the_provider() {
+    let Some(w) = world(false).await else { return };
+    let (s, v) = w.order_with("transfer").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let reference = v["reference"].as_str().unwrap().to_string();
+    assert_eq!(v["authorization_url"], "", "no redirect to anyone's payment page");
+    assert_eq!(v["transfer"]["account_number"], "0123456789");
+    assert_eq!(v["transfer"]["amount_kobo"], 50_000);
+    assert_eq!(v["transfer"]["expires_in_secs"], 1800);
+    let shown = v.to_string().to_lowercase();
+    assert!(!shown.contains("paystack") && !shown.contains("flutterwave"), "the customer sees our business, never a provider name: {shown}");
+    assert_eq!(w.scalar_text("SELECT pay_method FROM orders WHERE reference = $1", &reference).await.as_deref(), Some("transfer"));
+
+    // Not paid yet: "I have paid" says still waiting, and grants nothing.
+    let (s, v) = w.call("POST", &format!("/orders/{reference}/check"), None, None).await;
+    assert_eq!((s, v["status"].as_str()), (StatusCode::OK, Some("pending")), "{v}");
+    assert!(v["access_code"].is_null());
+
+    // The provider confirms. The very next check grants access; repeating it grants nothing more.
+    w.fake.will_confirm(&reference, 50_000);
+    let (s, v) = w.call("POST", &format!("/orders/{reference}/check"), None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["status"], "provisioned");
+    assert_eq!(v["access_code"].as_str().unwrap().len(), 8);
+    let (_, again) = w.call("POST", &format!("/orders/{reference}/check"), None, None).await;
+    assert_eq!(again["access_code"], v["access_code"]);
+    assert_eq!(w.count("SELECT count(*) FROM entitlements WHERE order_id = (SELECT id FROM orders WHERE reference = $1)", &reference).await, 1);
+
+    // an unknown reference is simply not found
+    assert_eq!(w.call("POST", "/orders/ord_nothing/check", None, None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_wrong_amount_paid_by_transfer_is_flagged_not_granted() {
+    let Some(w) = world(false).await else { return };
+    let reference = w.order_with("transfer").await.1["reference"].as_str().unwrap().to_string();
+    w.fake.will_confirm(&reference, 10_000); // customer sent N100 for a N500 plan
+    let (s, v) = w.call("POST", &format!("/orders/{reference}/check"), None, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_ne!(v["status"], "provisioned");
+    assert_eq!(w.count("SELECT count(*) FROM entitlements WHERE order_id = (SELECT id FROM orders WHERE reference = $1)", &reference).await, 0);
+}
+
+#[tokio::test]
+async fn transfer_falls_back_only_to_providers_that_can_show_an_account() {
+    let Some(w) = world(true).await else { return };
+    w.fake.take_down("paystack");
+    // Paystack is down and Bachs is hosted-checkout only: no account can be shown. The order fails cleanly...
+    let (s, _) = w.order_with("transfer").await;
+    assert_ne!(s, StatusCode::CREATED);
+    assert_eq!(w.count("SELECT count(*) FROM orders WHERE tenant_id = $1::uuid AND status = 'failed'", &w.tenant.to_string()).await, 1);
+    // ...while paying by card still falls back to Bachs as before.
+    let (s, v) = w.order_with("card").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert!(v["authorization_url"].as_str().unwrap().starts_with("https://bachs.test/"));
+    // With a transfer-capable second provider set up, the transfer account comes from it.
+    w.add_flutterwave().await;
+    let (s, v) = w.order_with("transfer").await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let reference = v["reference"].as_str().unwrap().to_string();
+    assert_eq!(w.scalar_text("SELECT gateway FROM orders WHERE reference = $1", &reference).await.as_deref(), Some("flutterwave"));
+}
+
+#[tokio::test]
+async fn only_the_system_admin_and_ceo_can_see_or_change_payment_gateways() {
+    let Some(w) = world(true).await else { return };
+    for role in ["admin", "customer_rep"] {
+        let email = format!("{role}@x.test");
+        platform_api::admin::create_admin(&w.state, &w.slug, &email, "correct horse 42", role).await.unwrap();
+        let (s, v) = w.call("POST", "/admin/login", None, Some(json!({ "email": email, "password": "correct horse 42" }))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let t = v["token"].as_str().unwrap().to_string();
+        assert_eq!(w.call("GET", "/admin/gateways", Some(&t), None).await.0, StatusCode::FORBIDDEN, "{role} must not see gateways");
+        assert_eq!(
+            w.call("PUT", "/admin/gateways/bachs", Some(&t), Some(json!({ "enabled": false }))).await.0,
+            StatusCode::FORBIDDEN,
+            "{role} must not change them"
+        );
+        assert_eq!(w.call("PUT", "/admin/gateway-routing", Some(&t), Some(json!({ "routing": "priority" }))).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(w.call("PUT", "/admin/secrets/paystack", Some(&t), Some(json!({ "secret": "sk_test_x" }))).await.0, StatusCode::FORBIDDEN);
+    }
+    platform_api::admin::create_admin(&w.state, &w.slug, "ceo@x.test", "correct horse 42", "ceo").await.unwrap();
+    let (_, v) = w.call("POST", "/admin/login", None, Some(json!({ "email": "ceo@x.test", "password": "correct horse 42" }))).await;
+    let t = v["token"].as_str().unwrap().to_string();
+    assert_eq!(w.call("GET", "/admin/gateways", Some(&t), None).await.0, StatusCode::OK, "the CEO can");
 }

@@ -26,6 +26,7 @@
 
 pub mod bachs;
 pub mod flutterwave;
+pub mod korapay;
 pub mod monnify;
 pub mod settings;
 
@@ -40,12 +41,19 @@ use uuid::Uuid;
 
 use crate::error::{AppError, Result};
 use crate::paystack::{
-    gw, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, PaystackHttp, RefundResult, VerifiedTransaction, VerifyHint, WebhookAction,
+    gw, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, PaystackHttp, RefundResult, TransferAccount, VerifiedTransaction, VerifyHint,
+    WebhookAction,
 };
 use crate::AppState;
 
 /// Every provider this build can talk to, in the order the admin screen lists them.
-pub const PROVIDERS: [&str; 4] = ["paystack", "bachs", "flutterwave", "monnify"];
+pub const PROVIDERS: [&str; 5] = ["paystack", "bachs", "flutterwave", "monnify", "korapay"];
+
+/// Providers that can show a one-off bank account on OUR page (the customer never leaves it).
+/// Bachs is hosted-checkout only until its virtual-account API is confirmed.
+pub fn supports_transfer(provider: &str) -> bool {
+    matches!(provider, "paystack" | "flutterwave" | "monnify" | "korapay")
+}
 
 /// How long a provider that just failed is pushed to the back of the queue.
 const BREAKER_WINDOW: Duration = Duration::from_secs(60);
@@ -57,6 +65,7 @@ pub fn label(provider: &str) -> &'static str {
         "bachs" => "Bachs",
         "flutterwave" => "Flutterwave",
         "monnify" => "Moniepoint (Monnify)",
+        "korapay" => "Korapay",
         _ => "Unknown",
     }
 }
@@ -166,6 +175,7 @@ pub struct MultiGateway {
     bachs: bachs::BachsHttp,
     flutterwave: flutterwave::FlutterwaveHttp,
     monnify: monnify::MonnifyHttp,
+    korapay: korapay::KorapayHttp,
 }
 
 impl MultiGateway {
@@ -175,6 +185,7 @@ impl MultiGateway {
             bachs: bachs::BachsHttp::new(),
             flutterwave: flutterwave::FlutterwaveHttp::new(),
             monnify: monnify::MonnifyHttp::new(),
+            korapay: korapay::KorapayHttp::new(),
         }
     }
 
@@ -184,6 +195,7 @@ impl MultiGateway {
             "bachs" => &self.bachs,
             "flutterwave" => &self.flutterwave,
             "monnify" => &self.monnify,
+            "korapay" => &self.korapay,
             other => return Err(gw(format!("unknown payment provider {other:?}"))),
         })
     }
@@ -208,6 +220,9 @@ impl Gateway for MultiGateway {
     }
     async fn open_payment(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
         self.pick(req.secret)?.open_payment(req).await
+    }
+    async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
+        self.pick(req.secret)?.open_transfer(req).await
     }
     async fn verify_with(&self, secret: &str, reference: &str, hint: &VerifyHint) -> Result<VerifiedTransaction> {
         self.pick(secret)?.verify_with(secret, reference, hint).await
@@ -399,10 +414,15 @@ pub struct Opened {
     pub gateway_ref: Option<String>,
 }
 
-/// Open a payment with the first provider that accepts it. Only provider-side failures
-/// (`AppError::Gateway`) move on to the next provider; anything else is a bug and is returned at once.
-/// If every provider fails, the last provider's error is returned (the customer sees "try again").
-pub async fn open_payment(state: &AppState, tenant: Uuid, active: &[ActiveGateway], intent: &PaymentIntent<'_>) -> Result<Opened> {
+/// A transfer account opened at `provider`, to show on our own page.
+#[derive(Debug, Clone)]
+pub struct OpenedTransfer {
+    pub provider: String,
+    pub account: TransferAccount,
+}
+
+/// How many providers to try, in what order (routing mode and recent health decide).
+async fn ordered<'a>(state: &AppState, tenant: Uuid, active: &'a [ActiveGateway]) -> Vec<&'a ActiveGateway> {
     let (mode, health) = if active.len() > 1 {
         let mode = match crate::db::tenant_tx(&state.pool, tenant).await {
             Ok(mut tx) => {
@@ -417,19 +437,29 @@ pub async fn open_payment(state: &AppState, tenant: Uuid, active: &[ActiveGatewa
     } else {
         ("priority".to_string(), HashMap::new())
     };
+    plan_attempts(tenant, active, &mode, &health)
+}
+
+fn request<'a>(g: &'a ActiveGateway, intent: &'a PaymentIntent<'a>) -> InitializeRequest<'a> {
+    InitializeRequest {
+        secret: &g.creds,
+        reference: intent.reference,
+        amount_kobo: intent.amount_kobo,
+        currency: intent.currency,
+        email: intent.email,
+        callback_url: intent.callback_url,
+        subaccount: if g.provider == "paystack" { intent.paystack_subaccount } else { None },
+        metadata: intent.metadata.clone(),
+    }
+}
+
+/// Open a payment with the first provider that accepts it. Only provider-side failures
+/// (`AppError::Gateway`) move on to the next provider; anything else is a bug and is returned at once.
+/// If every provider fails, the last provider's error is returned (the customer sees "try again").
+pub async fn open_payment(state: &AppState, tenant: Uuid, active: &[ActiveGateway], intent: &PaymentIntent<'_>) -> Result<Opened> {
     let mut last: Option<AppError> = None;
-    for g in plan_attempts(tenant, active, &mode, &health) {
-        let req = InitializeRequest {
-            secret: &g.creds,
-            reference: intent.reference,
-            amount_kobo: intent.amount_kobo,
-            currency: intent.currency,
-            email: intent.email,
-            callback_url: intent.callback_url,
-            subaccount: if g.provider == "paystack" { intent.paystack_subaccount } else { None },
-            metadata: intent.metadata.clone(),
-        };
-        match state.gateway.open_payment(req).await {
+    for g in ordered(state, tenant, active).await {
+        match state.gateway.open_payment(request(g, intent)).await {
             Ok(o) => {
                 clear(tenant, &g.provider);
                 record_event(state, tenant, &g.provider, true, "open", None);
@@ -437,6 +467,33 @@ pub async fn open_payment(state: &AppState, tenant: Uuid, active: &[ActiveGatewa
             }
             Err(e @ AppError::Gateway(_)) => {
                 tracing::warn!(provider = %g.provider, error = %e, "payment provider failed to open a payment; trying the next one");
+                trip(tenant, &g.provider);
+                record_event(state, tenant, &g.provider, false, "open", Some(e.to_string()));
+                last = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| gw("no payment provider is available")))
+}
+
+/// Like `open_payment`, but asks for a bank account to show on our page. Only providers that can do that are tried;
+/// if none is set up the answer is a plain "not available" (the portal then offers the card / hosted option).
+pub async fn open_transfer(state: &AppState, tenant: Uuid, active: &[ActiveGateway], intent: &PaymentIntent<'_>) -> Result<OpenedTransfer> {
+    let capable: Vec<ActiveGateway> = active.iter().filter(|g| supports_transfer(&g.provider)).cloned().collect();
+    if capable.is_empty() {
+        return Err(AppError::BadRequest("bank transfer is not available right now; please pay by card".into()));
+    }
+    let mut last: Option<AppError> = None;
+    for g in ordered(state, tenant, &capable).await {
+        match state.gateway.open_transfer(request(g, intent)).await {
+            Ok(account) => {
+                clear(tenant, &g.provider);
+                record_event(state, tenant, &g.provider, true, "open", None);
+                return Ok(OpenedTransfer { provider: g.provider.clone(), account });
+            }
+            Err(e @ AppError::Gateway(_)) => {
+                tracing::warn!(provider = %g.provider, error = %e, "provider could not give a transfer account; trying the next one");
                 trip(tenant, &g.provider);
                 record_event(state, tenant, &g.provider, false, "open", Some(e.to_string()));
                 last = Some(e);

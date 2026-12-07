@@ -39,6 +39,7 @@ fn fields(provider: &str) -> &'static [Field] {
             Field { key: "secret_key", label: "Secret key", secret: true },
             Field { key: "contract_code", label: "Contract code", secret: false },
         ],
+        "korapay" => &[Field { key: "secret_key", label: "Secret key (sk_live_… or sk_test_…)", secret: true }],
         _ => &[],
     }
 }
@@ -49,6 +50,7 @@ fn note(provider: &str) -> &'static str {
         "paystack" => "Key is set in the Paystack box below. Supports refunds from this system.",
         "bachs" => "Refunds from this system are supported. Verify the sandbox flow before going live.",
         "flutterwave" => "Refunds from this system are supported. Verify the sandbox flow before going live.",
+        "korapay" => "Shows a bank account on your own page. Refunds are done in the Korapay dashboard. Verify the sandbox flow before going live.",
         "monnify" => "Refunds are done in the Monnify dashboard (their refund API needs approval). Verify the sandbox flow before going live.",
         _ => "",
     }
@@ -89,6 +91,11 @@ pub fn build_credentials(provider: &str, submitted: &Value) -> Result<Value> {
                 return Err(bad("the secret hash must be at least 16 characters; choose a long random value"));
             }
         }
+        "korapay" => {
+            if !get("secret_key").starts_with("sk_") {
+                return Err(bad("a Korapay secret key starts with sk_live_ or sk_test_"));
+            }
+        }
         "monnify" => {
             if !get("contract_code").bytes().all(|b| b.is_ascii_digit()) {
                 return Err(bad("a Monnify contract code is a number"));
@@ -122,7 +129,7 @@ pub async fn list(st: &AppState, tenant_slug: &str, h: &HeaderMap) -> Result<Val
                 count(*) FILTER (WHERE status IN ('paid','provisioned','refunded')) AS paid,
                 COALESCE(sum(amount_kobo) FILTER (WHERE status IN ('paid','provisioned')), 0)::bigint AS paid_kobo
            FROM orders WHERE tenant_id = $1 AND created_at > now() - interval '24 hours' AND paid_with IS DISTINCT FROM 'wallet'
-            AND (gateway IS NOT NULL OR paid_with IN ('paystack','bachs','flutterwave','monnify'))
+            AND (gateway IS NOT NULL OR paid_with IN ('paystack','bachs','flutterwave','monnify','korapay'))
           GROUP BY 1",
     )
     .bind(a.tenant)
@@ -169,6 +176,7 @@ pub async fn list(st: &AppState, tenant_slug: &str, h: &HeaderMap) -> Result<Val
             },
             "last_test": chk.map(|r| json!({ "ok": r.get::<bool, _>("ok"), "detail": r.get::<Option<String>, _>("detail"), "at": r.get::<String, _>("at") })),
             "label": label(p),
+            "transfer": super::supports_transfer(p),
             "configured": configured,
             // A provider with no key can never be used, whatever its switch says.
             "enabled": enabled && configured,

@@ -21,7 +21,7 @@ use crate::db::{audit, list_plans_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
 use crate::fulfil::{fulfil_payment, fulfil_payment_from, Fulfilment};
 use crate::member;
-use crate::orders::{create_order, order_status, CreateOrder, CreatedOrder, OrderStatus};
+use crate::orders::{check_order, create_order, order_status, CreateOrder, CreatedOrder, OrderStatus};
 use crate::paystack::{signature_is_valid, VerifiedTransaction, VerifyHint, WebhookAction, WebhookEvent};
 use crate::radius::{self, AccountingReply, AccountingRequest, AuthorizeReply, AuthorizeRequest, ConnectRequest, Ticket};
 use crate::refunds;
@@ -45,6 +45,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/t/:tenant/admin/devices/:id/identity", axum::routing::put(a_device_identity))
         .route("/v1/t/:tenant/orders", post(new_order))
         .route("/v1/t/:tenant/orders/:reference", get(get_order))
+        .route("/v1/t/:tenant/orders/:reference/check", post(check_order_route))
         .route("/v1/t/:tenant/webhooks/:provider", post(provider_webhook))
         .route("/v1/t/:tenant/connect", post(connect_guest))
         .route("/v1/t/:tenant/members/register", post(m_register))
@@ -605,6 +606,10 @@ async fn a_gateway_routing(State(st): State<AppState>, Path(t): Tenant, h: Heade
 }
 async fn a_paystack_key(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<admin::PaystackKey>) -> J {
     Ok(Json(admin::set_paystack_key(&st, &t, &h, b).await?))
+}
+async fn check_order_route(State(st): State<AppState>, Path((tenant, reference)): Path<(String, String)>, headers: HeaderMap) -> Result<Json<OrderStatus>> {
+    let ip = crate::auth::client_ip(&headers, st.config.trust_proxy);
+    Ok(Json(check_order(&st, &tenant, &reference, ip.as_deref()).await?))
 }
 async fn node_live(State(st): State<AppState>, h: HeaderMap, Json(b): Json<crate::live::LiveIn>) -> J {
     Ok(Json(crate::live::ingest_live(&st, &h, b).await?))

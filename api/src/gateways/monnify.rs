@@ -34,11 +34,33 @@ use sha2::Sha512;
 
 use super::{creds_fields, ct_eq, json_amount_to_kobo};
 use crate::error::{AppError, Result};
-use crate::paystack::{gw, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, VerifiedTransaction, VerifyHint, WebhookAction};
+use crate::paystack::{gw, Gateway, InitializeRequest, InitializedTransaction, OpenedPayment, TransferAccount, VerifiedTransaction, VerifyHint, WebhookAction};
 
 type HmacSha512 = Hmac<Sha512>;
 
 const TOKEN_LIFETIME: Duration = Duration::from_secs(50 * 60);
+
+/// The `bankCode` Monnify's docs show for init-payment. UNVERIFIED against a live account; if Monnify rejects it,
+/// the error reaches the admin screen's "Test keys" history and customers fall back to the next provider.
+const MONNIFY_TRANSFER_BANK: &str = "058";
+
+/// Read Monnify's init-payment `responseBody`. Public so tests can feed it samples.
+pub fn parse_transfer(b: &Value, asked_kobo: i64) -> Result<TransferAccount> {
+    let number = b["accountNumber"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| gw("monnify answered without an account number"))?;
+    let bank = b["bankName"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| gw("monnify answered without a bank name"))?;
+    // `totalPayable` includes any fee the customer bears; never show less than the price.
+    let amount = json_amount_to_kobo(&b["totalPayable"]).unwrap_or(asked_kobo).max(asked_kobo);
+    let secs = b["accountDurationSeconds"].as_i64();
+    Ok(TransferAccount {
+        bank_name: bank.to_string(),
+        account_number: number.to_string(),
+        account_name: b["accountName"].as_str().unwrap_or_default().to_string(),
+        amount_kobo: amount,
+        expires_at: None,
+        expires_in_secs: secs.filter(|s| *s > 0),
+        gateway_ref: None,
+    })
+}
 
 pub struct MonnifyHttp {
     client: reqwest::Client,
@@ -200,6 +222,33 @@ impl Gateway for MonnifyHttp {
         Ok(OpenedPayment { authorization_url: checkout.to_string(), gateway_ref: b["transactionReference"].as_str().map(str::to_string) })
     }
 
+    async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
+        // Two calls, from Monnify's "Pay with Bank Transfer" page: init-transaction, then bank-transfer/init-payment
+        // with that transactionReference to get a one-off account number. Confirmation is the same SUCCESSFUL_TRANSACTION
+        // notification and query-by-paymentReference as for card payments.
+        let opened = self.open_payment(req.clone()).await?;
+        let txref = opened.gateway_ref.clone().ok_or_else(|| gw("monnify gave no transactionReference"))?;
+        let c = creds(req.secret)?;
+        let token = self.token(&c).await?;
+        let url = format!("{}/api/v1/merchant/bank-transfer/init-payment", self.base(&c));
+        let resp = self
+            .client
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&json!({ "transactionReference": txref, "bankCode": MONNIFY_TRANSFER_BANK }))
+            .send()
+            .await
+            .map_err(gw)?;
+        let status = resp.status();
+        let v: Value = resp.json().await.map_err(gw)?;
+        if !status.is_success() {
+            return Err(gw(format!("monnify transfer rejected ({status}): {}", v["responseMessage"].as_str().unwrap_or("no reason given"))));
+        }
+        let mut t = parse_transfer(&unwrap_body(&v, "init-payment")?, req.amount_kobo)?;
+        t.gateway_ref = Some(txref);
+        Ok(t)
+    }
+
     async fn check(&self, secret: &str) -> Result<String> {
         let c = creds(secret)?;
         self.forget_token(&c); // force a real login, not a cached token
@@ -332,5 +381,15 @@ mod tests {
     fn credentials_need_the_contract_code() {
         assert!(creds(r#"{"p":"monnify","api_key":"a","secret_key":"b"}"#).is_err());
         assert!(creds(CREDS).unwrap().sandbox);
+    }
+
+    #[test]
+    fn the_init_payment_answer_becomes_an_account() {
+        let b = json!({"accountNumber":"7727632865","accountName":"Trial transaction","bankName":"Moniepoint Microfinance Bank","accountDurationSeconds":600,"totalPayable":507.5});
+        let t = parse_transfer(&b, 50_000).unwrap();
+        assert_eq!((t.account_number.as_str(), t.amount_kobo, t.expires_in_secs), ("7727632865", 50_750, Some(600)));
+        let cheap = json!({"accountNumber":"1","bankName":"B","totalPayable":1});
+        assert_eq!(parse_transfer(&cheap, 50_000).unwrap().amount_kobo, 50_000);
+        assert!(parse_transfer(&json!({"bankName":"B"}), 1).is_err());
     }
 }

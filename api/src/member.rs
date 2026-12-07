@@ -24,8 +24,8 @@ use crate::codes::{new_order_reference, normalise_code};
 use crate::db::{audit, load_plan_for_site, tenant_id_by_slug, tenant_tx};
 use crate::entitlements_db::{grant, load_for_update, now_secs, save, Subject};
 use crate::error::{AppError, Result};
-use crate::gateways::{open_payment, PaymentIntent};
-use crate::orders::{normalise_phone, payer_email};
+use crate::gateways::PaymentIntent;
+use crate::orders::{normalise_phone, open_for, payer_email};
 use crate::radius::{create_ticket, ConnectRequest, Ticket};
 use crate::AppState;
 
@@ -384,6 +384,8 @@ pub async fn wallet(st: &AppState, tenant_slug: &str, headers: &HeaderMap) -> Re
 pub struct TopUp {
     pub site: String,
     pub amount_kobo: i64,
+    #[serde(default)]
+    pub method: Option<String>,
 }
 
 /// Start a Paystack payment that credits the wallet once verified (see `fulfil`).
@@ -432,7 +434,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
 
     let em = payer_email(email.as_deref(), &phone, &st.config.fallback_email_domain);
     let callback = format!("{}/member/wallet?ref={}", st.config.public_base_url, reference);
-    let init = open_payment(
+    let init = open_for(
         st,
         tenant,
         &active,
@@ -445,6 +447,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
             paystack_subaccount: if mode == "subaccount" { sub.as_deref() } else { None },
             metadata: json!({ "order_id": order_id, "purpose": "topup" }),
         },
+        req.method.as_deref(),
     )
     .await;
     let mut tx = tenant_tx(&st.pool, tenant).await?;
@@ -453,16 +456,18 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
         Ok(o) => (Some(o.provider.clone()), o.gateway_ref.clone()),
         Err(_) => (None, None),
     };
-    sqlx::query("UPDATE orders SET status = $2::order_status, gateway = $3, gateway_ref = $4 WHERE id = $1 AND status = 'created'")
+    sqlx::query("UPDATE orders SET status = $2::order_status, gateway = $3, gateway_ref = $4, pay_method = $5 WHERE id = $1 AND status = 'created'")
         .bind(order_id)
         .bind(status)
         .bind(gw_name)
         .bind(gw_ref)
+        .bind(init.as_ref().ok().map(|o| o.pay_method))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
     let i = init?;
-    Ok(json!({ "reference": reference, "authorization_url": i.authorization_url, "amount_kobo": req.amount_kobo }))
+    let amount = i.transfer.as_ref().map(|t| t.amount_kobo).unwrap_or(req.amount_kobo);
+    Ok(json!({ "reference": reference, "authorization_url": i.authorization_url, "amount_kobo": amount, "transfer": i.transfer }))
 }
 
 #[derive(Debug, Deserialize)]

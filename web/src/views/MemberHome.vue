@@ -13,8 +13,12 @@
         <div class="pills" style="margin-top:12px" role="group" aria-label="Top up amount">
           <button v-for="a in amounts" :key="a" type="button" :class="{ on: amount === a }" @click="amount = a">{{ naira(a) }}</button>
         </div>
-        <button class="btn block" style="margin-top:12px" :disabled="busy" @click="topup">Add {{ naira(amount) }}</button>
+        <template v-if="!topTransfer">
+          <button class="btn block" style="margin-top:12px" :disabled="busy" @click="topup('transfer')">Add {{ naira(amount) }} by bank transfer</button>
+          <button class="btn ghost block" style="margin-top:8px" :disabled="busy" @click="topup('card')">Add by card</button>
+        </template>
       </div>
+      <div class="card" v-if="topTransfer"><TransferPay :reference="topRef" :transfer="topTransfer" @paid="topDone" @restart="topTransfer = null" /></div>
 
       <div class="card stack" v-if="h">
         <h2>Connect this device</h2>
@@ -71,6 +75,8 @@ import { member, memberToken, portal, config } from '../api'
 import { hotspot, loginAtRouter } from '../hotspot'
 import { naira, duration, bytes, when } from '../format'
 import Notice from '../components/Notice.vue'
+import TransferPay from '../components/TransferPay.vue'
+import { openCard } from '../pay'
 
 const cfg = config(), route = useRoute(), router = useRouter(), h = hotspot()
 const me = ref(null), plans = ref([]), devices = ref([])
@@ -113,7 +119,14 @@ async function act(fn, ok) {
   error.value = ''; info.value = ''; busy.value = true
   try { await fn(); if (ok) info.value = ok; await refresh() } catch (e) { fail(e) } finally { busy.value = false }
 }
-const topup = () => act(async () => { const r = await member.topup(amount.value); window.location.assign(r.authorization_url) })
+const topTransfer = ref(null), topRef = ref('')
+async function topDone() { topTransfer.value = null; await refresh(); info.value = 'Top-up received.' }
+const topup = (method) => act(async () => {
+  const r = await member.topup(amount.value, method)
+  if (r.transfer) { topRef.value = r.reference; topTransfer.value = r.transfer; return }
+  const done = await openCard(r.authorization_url)
+  if (done !== 'redirected') await settleTopup(r.reference)
+})
 const buy = (p) => act(() => member.buy(p.id), p.name + ' bought.')
 const claim = () => act(async () => { const r = await member.claim(claimCode.value); claimCode.value = ''; info.value = r.moved + ' plan(s) added.' })
 const swap = () => act(async () => { await member.swap({ entitlement_id: swapping.value.entitlement_id, old_device_id: swapping.value.device_id, new_mac: newMac.value }); swapping.value = null; newMac.value = '' }, 'Device replaced.')
