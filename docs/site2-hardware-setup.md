@@ -465,11 +465,23 @@ sudo systemctl restart site-agent
 journalctl -u site-agent -n 20 --no-pager
 ```
 
-When the hardware is up, merge the entries from `deploy/devices.site2.example.json`
-(SNMP community/OIDs, Omada IDs) into `/etc/wifi-bms/devices.json` and restart the agent.
-Check Admin → **Devices**. You should see the router, both CPEs, both EAPs, and the clients
-on each AP. If a source fails, the Error log shows `hardware.collector_failed` with the
-reason.
+When the hardware is up, merge the `ping` entries from `deploy/devices.site2.example.json`
+into `/etc/wifi-bms/devices.json` (keep the existing `routeros` block and its password) and
+restart the agent. Do **not** copy the example over the live file: it would replace the
+router password with the placeholder. Add the Archer and both CPEs by IP; the file is
+root-only, so use `sudo` and keep the existing owner/mode.
+
+Check Admin → **Devices**. You should see the router, both CPEs and the Archer. The router's
+row also lists the customers the hotspot can see, including devices that have connected but
+not signed in yet, and its count covers both the main site and the remote workspace (the
+hotspot reads both segments). The Archer and CPEs are marked `bypassed` on the router, so
+they are treated as infrastructure and are not counted as customers. An Omada controller is
+only needed for per-EAP signal and a per-AP client breakdown; it is not required to see the
+clients.
+
+If a source fails, the Error log shows `hardware.collector_failed` with the reason. Remove
+example `snmp`/`omada` blocks whose community or IDs still say `REPLACE...`; they would only
+fail every minute.
 
 For CPE signal strength, enable SNMP on each CPE and find the signal OID from the mini-PC:
 

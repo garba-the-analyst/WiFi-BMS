@@ -555,7 +555,7 @@ pub fn parse_ros_duration(s: &str) -> Option<i64> {
     cur.is_empty().then_some(total)
 }
 
-pub fn router_report(t: &RouterOsTarget, resource: &Value, active: &Value) -> DeviceReport {
+pub fn router_report(t: &RouterOsTarget, resource: &Value, clients: Vec<ClientReport>) -> DeviceReport {
     let mut r = DeviceReport { key: format!("router:{}", t.name), name: t.name.clone(), kind: "router".into(), reachable: true, ..Default::default() };
     let host = t.url.split("//").nth(1).unwrap_or(&t.url).split([':', '/']).next().unwrap_or("");
     r.ip = Some(host.to_string());
@@ -568,26 +568,90 @@ pub fn router_report(t: &RouterOsTarget, resource: &Value, active: &Value) -> De
             r.mem_pct = Some(((total - free) / total * 100.0).clamp(0.0, 100.0));
         }
     }
-    let clients: Vec<ClientReport> = active
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter_map(|c| {
-                    Some(ClientReport {
-                        mac: c.get("mac-address")?.as_str()?.to_string(),
-                        ip: c.get("address").and_then(|v| v.as_str()).map(str::to_string),
-                        hostname: c.get("user").and_then(|v| v.as_str()).map(str::to_string),
-                        connected_s: c.get("uptime").and_then(|v| v.as_str()).and_then(parse_ros_duration),
-                        rx_bytes: c.get("bytes-out").and_then(num).map(|v| v as i64), // router's "out" is what the customer received
-                        tx_bytes: c.get("bytes-in").and_then(num).map(|v| v as i64),
-                        ..Default::default()
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default();
     r.clients = Some(clients);
     r
+}
+
+/// Signal strength arrives as `-55dBm@6Mbps` (or a plain number).
+fn parse_signal_dbm(s: &str) -> Option<f64> {
+    s.split("dBm").next().unwrap_or(s).trim().parse().ok()
+}
+
+/// Everything the router knows is connected: logged-in hotspot customers, devices the hotspot has seen
+/// (even before they sign in), wireless clients that have not been given an address yet, and the DHCP
+/// names/addresses that make them recognisable. Infrastructure that is deliberately bypassed (the CPEs
+/// and the remote access point) is left out, so it does not count as a customer.
+pub fn router_clients(active: &Value, hosts: &Value, registration: &Value, leases: &Value) -> Vec<ClientReport> {
+    let mut by_mac: HashMap<String, ClientReport> = HashMap::new();
+    let mut lease_info: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
+    if let Some(arr) = leases.as_array() {
+        for l in arr {
+            let Some(mac) = l.get("mac-address").and_then(Value::as_str) else { continue };
+            let host = l.get("host-name").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+            let ip = l.get("active-address").or_else(|| l.get("address")).and_then(Value::as_str).map(str::to_string);
+            lease_info.insert(mac.to_ascii_lowercase(), (host, ip));
+        }
+    }
+    // The hotspot's own host list is the widest view: it includes devices that have not signed in yet.
+    if let Some(arr) = hosts.as_array() {
+        for h in arr {
+            let bypassed = h.get("bypassed").is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
+            if bypassed {
+                continue;
+            }
+            let Some(mac) = h.get("mac-address").and_then(Value::as_str) else { continue };
+            let mac = mac.to_ascii_lowercase();
+            let key = mac.clone();
+            let (host, ip) = lease_info.get(&mac).cloned().unwrap_or_default();
+            by_mac.insert(
+                mac,
+                ClientReport {
+                    mac: key,
+                    hostname: host,
+                    ip: h.get("address").and_then(Value::as_str).map(str::to_string).or(ip),
+                    connected_s: h.get("uptime").and_then(Value::as_str).and_then(parse_ros_duration),
+                    rx_bytes: h.get("bytes-out").and_then(num).map(|v| v as i64),
+                    tx_bytes: h.get("bytes-in").and_then(num).map(|v| v as i64),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    // Associated wireless clients, which the hotspot has not necessarily seen yet.
+    if let Some(arr) = registration.as_array() {
+        for r in arr {
+            let Some(mac) = r.get("mac-address").and_then(Value::as_str) else { continue };
+            let mac = mac.to_ascii_lowercase();
+            let key = mac.clone();
+            let (host, ip) = lease_info.get(&mac).cloned().unwrap_or_default();
+            let e = by_mac.entry(mac).or_insert_with(|| ClientReport { mac: key, ..Default::default() });
+            e.signal_dbm = r.get("signal-strength").and_then(|v| num(v).or_else(|| v.as_str().and_then(parse_signal_dbm)));
+            e.connected_s = r.get("uptime").and_then(Value::as_str).and_then(parse_ros_duration).or(e.connected_s);
+            if e.hostname.is_none() {
+                e.hostname = host;
+            }
+            if e.ip.is_none() {
+                e.ip = ip;
+            }
+        }
+    }
+    // Signed-in customers are authoritative for the name, address and bytes used.
+    if let Some(arr) = active.as_array() {
+        for a in arr {
+            let Some(mac) = a.get("mac-address").and_then(Value::as_str) else { continue };
+            let mac = mac.to_ascii_lowercase();
+            let key = mac.clone();
+            let e = by_mac.entry(mac).or_insert_with(|| ClientReport { mac: key, ..Default::default() });
+            e.ip = a.get("address").and_then(Value::as_str).map(str::to_string).or(e.ip.take());
+            e.hostname = a.get("user").and_then(Value::as_str).map(str::to_string).or(e.hostname.take());
+            e.connected_s = a.get("uptime").and_then(Value::as_str).and_then(parse_ros_duration).or(e.connected_s);
+            e.rx_bytes = a.get("bytes-out").and_then(num).map(|v| v as i64); // the router's "out" is what the customer received
+            e.tx_bytes = a.get("bytes-in").and_then(num).map(|v| v as i64);
+        }
+    }
+    let mut out: Vec<ClientReport> = by_mac.into_values().collect();
+    out.sort_by(|a, b| a.mac.cmp(&b.mac));
+    out
 }
 
 pub async fn collect_routeros(t: &RouterOsTarget) -> Result<DeviceReport, String> {
@@ -607,9 +671,21 @@ pub async fn collect_routeros(t: &RouterOsTarget) -> Result<DeviceReport, String
             resp.json::<Value>().await.map_err(|e| format!("unreadable answer: {e}"))
         }
     };
-    let resource = get("system/resource").await?;
-    let active = get("ip/hotspot/active").await.unwrap_or_else(|_| json!([]));
-    Ok(router_report(t, &resource, &active))
+    let (resource, active, hosts, registration, leases) = tokio::join!(
+        get("system/resource"),
+        get("ip/hotspot/active"),
+        get("ip/hotspot/host"),
+        get("interface/wireless/registration-table"),
+        get("ip/dhcp-server/lease"),
+    );
+    let resource = resource?;
+    let clients = router_clients(
+        &active.unwrap_or_else(|_| json!([])),
+        &hosts.unwrap_or_else(|_| json!([])),
+        &registration.unwrap_or_else(|_| json!([])),
+        &leases.unwrap_or_else(|_| json!([])),
+    );
+    Ok(router_report(t, &resource, clients))
 }
 
 // ---------------------------------------------------------------------------
@@ -921,7 +997,7 @@ mod tests {
             { "mac-address": "AA:BB:CC:00:11:33", "address": "10.5.50.20", "user": "K7QM-2WXD", "uptime": "10m5s", "bytes-in": "1000", "bytes-out": "9000" },
             { "address": "10.5.50.21" }
         ]);
-        let r = router_report(&t, &resource, &active);
+        let r = router_report(&t, &resource, router_clients(&active, &json!([]), &json!([]), &json!([])));
         assert_eq!(
             (r.kind.as_str(), r.model.as_deref(), r.ip.as_deref(), r.uptime_s, r.cpu_pct),
             ("router", Some("RB5009UG+S+"), Some("192.168.88.1"), Some(93_600), Some(7.0))
@@ -930,6 +1006,33 @@ mod tests {
         let c = r.clients.unwrap();
         assert_eq!(c.len(), 1, "a row without a MAC address is skipped");
         assert_eq!((c[0].connected_s, c[0].rx_bytes, c[0].tx_bytes), (Some(605), Some(9000), Some(1000)));
+    }
+
+    #[test]
+    fn every_kind_of_connected_device_is_merged_once() {
+        let active = json!([
+            { "mac-address": "AA:BB:CC:00:00:01", "address": "10.10.0.20", "user": "K7QM-2WXD", "uptime": "10m", "bytes-in": "1000", "bytes-out": "9000" }
+        ]);
+        let hosts = json!([
+            { "mac-address": "AA:BB:CC:00:00:01", "address": "10.10.0.20", "uptime": "12m", "bytes-in": "1000", "bytes-out": "9000" },
+            { "mac-address": "AA:BB:CC:00:00:02", "address": "10.10.0.21", "uptime": "3m" },
+            { "mac-address": "C0:3A:55:FD:A9:E8", "address": "10.20.0.10", "bypassed": "true", "comment": "CPE hub" }
+        ]);
+        let registration = json!([
+            { "mac-address": "AA:BB:CC:00:00:02", "uptime": "2m", "signal-strength": "-61dBm@6Mbps" },
+            { "mac-address": "AA:BB:CC:00:00:03", "uptime": "1m", "signal-strength": "-72dBm" }
+        ]);
+        let leases = json!([
+            { "mac-address": "AA:BB:CC:00:00:02", "address": "10.10.0.21", "host-name": "Davison-Galaxy" }
+        ]);
+        let c = router_clients(&active, &hosts, &registration, &leases);
+        assert_eq!(c.len(), 3, "the bypassed CPE is not a customer");
+        assert_eq!(
+            (c[0].mac.as_str(), c[0].hostname.as_deref(), c[0].connected_s, c[0].rx_bytes),
+            ("aa:bb:cc:00:00:01", Some("K7QM-2WXD"), Some(600), Some(9000))
+        );
+        assert_eq!((c[1].mac.as_str(), c[1].hostname.as_deref(), c[1].signal_dbm), ("aa:bb:cc:00:00:02", Some("Davison-Galaxy"), Some(-61.0)));
+        assert_eq!((c[2].mac.as_str(), c[2].ip.as_deref(), c[2].signal_dbm), ("aa:bb:cc:00:00:03", None, Some(-72.0)));
     }
 
     #[test]

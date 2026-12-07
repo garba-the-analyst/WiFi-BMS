@@ -426,9 +426,13 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
     let arr = devices.as_array().cloned().unwrap_or_default();
     let count = |s: &str| arr.iter().filter(|d| d["status"] == s).count();
     // A customer appears on the router's hotspot list and on the AP they hang off: count each once.
-    // With access points reporting, use them; with none (no controller), the router's list is the best figure there is.
+    // Use the access points when at least one of them can actually report its clients; an AP that is only
+    // pinged reports nothing, so in that case the router's wider view is the best figure there is. Taking the
+    // larger of the two avoids under-counting when a controller only covers part of the network.
     let sum = |kind: &str| arr.iter().filter(|d| d["kind"] == kind).map(|d| d["clients_count"].as_i64().unwrap_or(0)).sum::<i64>();
-    let clients = if arr.iter().any(|d| d["kind"] == "ap") { sum("ap") } else { sum("router") };
+    let ap_reports = arr.iter().any(|d| d["kind"] == "ap" && !d["clients_count"].is_null());
+    let (ap_clients, router_clients) = (sum("ap"), sum("router"));
+    let clients = if ap_reports { ap_clients.max(router_clients) } else { router_clients };
     Ok(
         json!({ "summary": { "online": count("online"), "degraded": count("degraded"), "offline": count("offline"), "total": arr.len(), "clients_on_aps": clients }, "devices": devices }),
     )

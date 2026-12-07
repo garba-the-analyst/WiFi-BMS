@@ -38,7 +38,7 @@ it cannot affect customer logins. Without `DEVICES_FILE` it is off and the page 
 |---|---|---|
 | `ping` | anything with an IP | up/down, latency, packet loss |
 | `snmp` | CPE radios, switches, APs that speak SNMP | ping, plus any number you map (signal, noise, link quality, CPU, memory, load, speed) |
-| `routeros` | the MikroTik router | CPU, memory, uptime, version, and every hotspot client |
+| `routeros` | the MikroTik router | CPU, memory, uptime, version, and every device the router can see: signed-in hotspot customers, devices seen by the hotspot before sign-in, wireless clients, and DHCP names/addresses. Bypassed infrastructure (CPEs, a remote AP) is left out of the customer list. |
 | `omada` | the TP-Link access points | per-AP health, channel, load, and the clients on each AP with their signal |
 
 A source that fails (wrong password, unreachable) does not stop the others: you get one **hardware.collector_failed** entry in
@@ -73,7 +73,10 @@ On the MikroTik create a read-only user for the agent and make sure the REST API
 ```
 
 `url` is the router's LAN address (`https://192.168.88.1`). Its self-signed certificate is accepted on the LAN.
-The agent reads `system/resource` and `ip/hotspot/active`.
+The agent reads `system/resource`, `ip/hotspot/active`, `ip/hotspot/host`, `interface/wireless/registration-table`
+and `ip/dhcp-server/lease`. The host and wireless lists are what make phones and laptops visible on the Devices page
+before they sign in; DHCP leases add their names and addresses. Anything the hotspot marks `bypassed` (the CPEs and a
+remote access point added to `ip hotspot ip-binding`) is treated as infrastructure, not as a customer.
 
 ### Omada (access points and their clients)
 You do not need the OC200 hardware. TP-Link's **Omada Software Controller** is free: install it on the site mini-PC
