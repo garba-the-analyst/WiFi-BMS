@@ -234,10 +234,36 @@ address and secret.
 
 ## 9. Walled garden shows `inactivated, not allowed by device-mode`
 
-This label can be stale. Check `/system device-mode print` (`hotspot: yes`) and
-whether the portal domain has hits (`/ip hotspot walled-garden print`). If the
-portal is reachable before login, it is working; if not, add the portal domain
-to the walled garden.
+This is real on RouterOS 7 in **home** device mode: the hotspot is allowed, but every static
+`/ip hotspot walled-garden` (host-name) entry is marked inactive with that comment and allows
+nothing. The separate `/ip hotspot walled-garden ip` (address) list is not affected. That is why
+the portal and Paystack still work: their current Cloudflare addresses are in the IP list.
+
+Check the three tables:
+
+```
+/system device-mode print
+/ip hotspot walled-garden print terse
+/ip hotspot walled-garden ip print terse
+```
+
+Add or refresh an address (resolve it from a machine behind the router first):
+
+```
+getent ahostsv4 js.paystack.co
+/ip hotspot walled-garden ip add dst-address=<ip> comment=w2l-pay
+```
+
+The durable fix is to switch the router to **advanced** device mode, which activates the host
+entries and follows DNS changes. It needs physical confirmation:
+
+```
+/system device-mode/update mode=advanced
+```
+
+then press the router's reset button within 5 minutes. Home mode is restored the same way.
+Until then, keep the IP list current; a provider that moves to a new address is blocked before
+login even though its host entry looks present.
 
 ## 10. Turn on per-request logs
 

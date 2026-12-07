@@ -17,6 +17,12 @@
 /ip hotspot walled-garden add dst-host=*.monnify.com
 /ip hotspot walled-garden add dst-host=*.korapay.com
 /ip hotspot walled-garden add dst-host=*.bachs.io
+# RouterOS 7 "home" device mode marks these host entries "inactivated, not allowed by device-mode".
+# If that happens, the separate address list still works:
+#   /ip hotspot walled-garden ip add dst-address=<resolved-ip> comment=w2l-pay
+# Keep the portal and card-provider addresses there until the router is switched to advanced
+# device mode (physical reset), which activates the host entries and follows DNS changes.
+# See docs/troubleshooting.md section 9.
 # The router's built-in hotspot login page (hotspot/login.html) handles the
 # operating system's captive-portal check. That is what opens the portal on a
 # phone; no per-phone DNS, VPN or mobile-data change is needed.
