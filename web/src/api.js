@@ -77,6 +77,8 @@ export const portal = {
   site: (site = cfg.site) => call('GET', `${t()}/sites/${site}`),
   plans: (site = cfg.site) => call('GET', `${t()}/sites/${site}/plans`),
   order: (body) => call('POST', `${t()}/orders`, { body }),
+  // "I have paid": the platform asks the payment provider and grants access if the money is there.
+  orderCheck: (ref) => call('POST', `${t()}/orders/${encodeURIComponent(ref)}/check`),
   orderStatus: (ref) => call('GET', `${t()}/orders/${encodeURIComponent(ref)}`),
   connect: (body) => call('POST', `${t()}/connect`, { body }),
   refundRequest: (ref, reason) => call('POST', `${t()}/orders/${encodeURIComponent(ref)}/refund`, { body: { reason } }),
@@ -93,7 +95,7 @@ export const member = {
   logout: () => m('POST', '/logout'),
   me: () => m('GET', '/me'),
   wallet: () => m('GET', '/wallet'),
-  topup: (amount_kobo) => m('POST', '/wallet/topup', { site: cfg.site, amount_kobo }),
+  topup: (amount_kobo, method) => m('POST', '/wallet/topup', { site: cfg.site, amount_kobo, method }),
   buy: (plan_id) => m('POST', '/wallet/buy', { site: cfg.site, plan_id }),
   claim: (code) => m('POST', '/claim', { code }),
   connect: (body) => m('POST', '/connect', { site: cfg.site, ...body }),

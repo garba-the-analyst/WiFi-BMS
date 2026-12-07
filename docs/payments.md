@@ -1,9 +1,33 @@
 # Payment gateways
 
-Paystack, Bachs, Flutterwave and Monnify can all be switched on at once. Customers are sent to the first healthy one;
-if it is down, the next is tried at once, so a customer is not left without a way to pay. OPay and Moniepoint are not
-integrated: pay through them via Paystack/Flutterwave checkout, or ask for a direct integration once you have their API
-documentation and a merchant account.
+Paystack, Bachs, Flutterwave, Monnify (Moniepoint) and Korapay can all be switched on at once. Customers are sent to the first healthy one;
+if it is down, the next is tried at once, so a customer is not left without a way to pay. Moniepoint's collections product is
+Monnify. **OPay, PalmPay and Kuda are not integrated**: no public pay-in (collections) API could be confirmed for them.
+Customers can still pay *from* their OPay, PalmPay or Kuda app, because the transfer screen shows an ordinary bank account.
+Add a provider when you have its merchant API documentation and a sandbox account.
+
+## Who can change this
+Only the **system admin** and the **CEO** (the `secrets` permission). Admins and customer reps get "forbidden" on every
+gateway and key endpoint (covered by a test). Keys are pasted in **Admin → Payment gateways**, stored encrypted with the
+platform master key, never shown again, and never in code or `.env` files. Each change is in the audit log (which fields
+changed, never their values).
+
+## Paying on our own page
+Customers never see a provider's page for bank transfer, and see our own branding throughout:
+- **Bank transfer (default button).** The platform asks the provider for a one-off account number for exactly this
+  amount (Paystack Charge API, Flutterwave `bank_transfer`, Monnify `init-payment`, Korapay `charges/bank-transfer`) and the
+  portal shows bank, account, name and amount with Copy buttons and a countdown. It checks for the payment every 5 s and
+  also confirms through the provider's webhook. "I have sent the money" asks the provider immediately. The provider's name is
+  never sent to the browser. Bachs has no confirmed account API, so it is used for card only.
+- **Card.** Card numbers are **not** typed into our own server: that would make you responsible for full PCI-DSS compliance
+  (annual audit, network scans, liability for a breach). With Paystack the secure card box opens on top of our page (no redirect).
+  Other providers' card pages open as before (their hosts need to be in the hotspot walled garden: see `deploy/routeros-hotspot.rsc`).
+- Fall-back and smart routing apply to both. For transfers only providers that can show an account are tried.
+
+Money safety is unchanged: a payment is granted only after the provider's own API confirms reference, status, currency and the
+exact amount. Overpaying is fine only if the provider reports exactly the plan price; a short payment is flagged for review,
+not granted.
+
 
 Everything is controlled in **Admin → Payment gateways** (needs the `secrets` permission, i.e. owner/system admin):
 switch on/off, order (1 = first), keys, a **Test keys** button, health and last-24-hours sales per provider, and the
@@ -30,6 +54,7 @@ routing mode.
 | Bachs | Developers → Webhooks | URL from the admin page; copy the signing secret into the gateway form |
 | Flutterwave | Settings → Webhooks | URL; "Secret hash" = the value you typed in the gateway form |
 | Monnify | Settings → Webhooks (transaction completion) | URL; the secret key signs the call |
+| Korapay | Settings → API Configuration → Webhook URL | URL; the secret key signs the `data` object (`x-korapay-signature`) |
 
 ## Before going live (do this once per provider, with sandbox keys)
 1. Add the keys, press **Test keys** (must say "keys work").
@@ -38,7 +63,13 @@ routing mode.
 4. Resend the same webhook from the dashboard: nothing more is granted (idempotent).
 5. Turn the provider's switch off and on; confirm customers go to the next provider.
 
+## Testing transfers in the sandbox
+Paystack/Flutterwave/Korapay mark sandbox transfers paid automatically after a short wait; Monnify has a "simulate transfer" tool.
+Check: account appears, countdown runs, paying the exact amount flips the page to "Paid" within a minute, paying a different
+amount is **not** granted (it shows under Orders needing review), and resending the webhook grants nothing twice.
+
 ## Honest limits
+- Confirmed from the providers' own pages: Paystack and Flutterwave transfer requests and answers, Monnify init-payment, Korapay's transfer request and answer and webhook signing. NOT confirmed (fail closed): Korapay's verify and key-test URLs, Monnify's `bankCode` for init-payment, Bachs retrieve-payment.
 - Provider endpoints were written from public documentation and fake-server tests; Bachs's "retrieve a payment" call could
   not be confirmed, so it fails **closed** (the payment stays pending, never granted wrongly). The sandbox run above
   is how you confirm each one. Report the exact error text if a step fails.

@@ -13,7 +13,7 @@
 
     <div v-for="g in list" :key="g.provider" class="panel stack">
       <div class="row between"><h2 style="margin:0">{{ g.label }}</h2>
-        <span class="row" style="gap:8px"><span :class="['chip', healthClass(g)]" :title="g.health.last_error || ''">{{ healthText(g) }}</span><span v-if="g.enabled" class="chip ok">On</span><span v-else class="chip">Off</span></span></div>
+        <span class="row" style="gap:8px"><span :class="['chip', healthClass(g)]" :title="g.health.last_error || ''">{{ healthText(g) }}</span><span v-if="g.transfer" class="chip" title="Customers see a bank account on your own page">Bank transfer on your page</span><span v-if="g.enabled" class="chip ok">On</span><span v-else class="chip">Off</span></span></div>
       <p class="muted small" style="margin:0">{{ g.note }}</p>
       <div class="row" style="gap:18px;flex-wrap:wrap">
         <span class="small"><span class="muted">Last 24 h:</span> {{ g.last_24h.paid }} paid of {{ g.last_24h.orders }} started · {{ naira(g.last_24h.paid_kobo) }}</span>
@@ -43,6 +43,7 @@
       <div><label :for="'wh-' + g.provider">Webhook address to give {{ g.label }}</label>
         <div class="row" style="flex-wrap:nowrap"><input :id="'wh-' + g.provider" :value="g.webhook_url" readonly class="mono small" @focus="$event.target.select()" /><button class="btn ghost small" @click="copy(g.webhook_url)">Copy</button></div></div>
     </div>
+    <div class="panel small muted"><strong>OPay, PalmPay, Kuda.</strong> No public pay-in (collections) API could be confirmed for these, so they are not listed. Customers can still pay <em>from</em> their OPay, PalmPay or Kuda app: the transfer screen shows a normal bank account that every bank and wallet app can send to. Moniepoint collections run through Monnify, listed above.</div>
   </div>
 </template>
 <script setup>
