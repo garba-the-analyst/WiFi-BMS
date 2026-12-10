@@ -18,6 +18,10 @@
 //!   `data.status` is uppercase: `SUCCEEDED`, `ACCEPTED` (accepted on other terms) or `OVERPAID`.
 //!   `data.reference` is the reference we supplied; `data.charge_id` identifies the charge.
 //! * Refund: `POST /v1/refunds` with `charge_id`, `reference`, optional `amount` (decimal string). One refund per payment.
+//! * Bank transfer: a checkout restricted with `payment_method_types: ["NGN_BANK_TRANSFER"]` shows the customer a
+//!   one-off account number (valid 30 minutes) on the hosted page, fixed to our amount and carrying our
+//!   `reference`. (The permanent virtual account is NOT used: one number for the whole business, no order tied
+//!   to it, and deposits would have to be matched by guesswork.)
 //!
 //! Verify: `GET /v1/payments/{charge_id}` ("Retrieve a payment") returns the payment object:
 //! `payment_id`, `reference`, `checkout_id`, lowercase `status`, decimal-string `amount` /
@@ -63,6 +67,19 @@ impl BachsHttp {
             None if api_key.starts_with("sk_sandbox_") => "https://sandbox-api.bachs.io".into(),
             None => "https://api.bachs.io".into(),
         }
+    }
+
+    async fn open_checkout(&self, req: InitializeRequest<'_>, bank_only: bool) -> Result<OpenedPayment> {
+        let key = api_key(req.secret)?;
+        let body = checkout_body(&req, bank_only);
+        let resp = self.client.post(format!("{}/v1/checkout-sessions", self.base(&key))).bearer_auth(&key).json(&body).send().await.map_err(gw)?;
+        let status = resp.status();
+        let v: Value = resp.json().await.map_err(gw)?;
+        if !status.is_success() {
+            return Err(gw(format!("bachs rejected the checkout ({status}): {}", err_detail(&v))));
+        }
+        let url = v["checkout_url"].as_str().ok_or_else(|| gw("bachs answered without a checkout_url"))?;
+        Ok(OpenedPayment { authorization_url: url.to_string(), gateway_ref: v["checkout_id"].as_str().map(str::to_string) })
     }
 }
 
@@ -189,6 +206,26 @@ pub fn parse_payment(v: &Value, reference: &str, session_id: Option<&str>) -> Re
     Ok(VerifiedTransaction { id, reference: bound_ref, status, amount_kobo: decimal_to_kobo(amount)?, currency, channel, fees_kobo: fee, raw: v.clone() })
 }
 
+/// The checkout-session request body. `bank_only` restricts the hosted page to the NGN bank-transfer
+/// corridor, so the customer is shown a one-off account number for exactly this order.
+fn checkout_body(req: &InitializeRequest<'_>, bank_only: bool) -> Value {
+    let mut body = json!({
+        "pricing": { "currency": req.currency, "amount": kobo_to_decimal(req.amount_kobo) },
+        "customer": { "email": req.email },
+        "reference": req.reference,
+        "metadata": flat_metadata(&req.metadata),
+        "expires_in_minutes": 60,
+    });
+    if bank_only {
+        body["payment_method_types"] = json!(["NGN_BANK_TRANSFER"]);
+    }
+    if let Some(cb) = req.callback_url {
+        body["success_url"] = cb.into();
+        body["cancel_url"] = cb.into();
+    }
+    body
+}
+
 #[async_trait]
 impl Gateway for BachsHttp {
     async fn initialize(&self, req: InitializeRequest<'_>) -> Result<InitializedTransaction> {
@@ -197,26 +234,12 @@ impl Gateway for BachsHttp {
     }
 
     async fn open_payment(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
-        let key = api_key(req.secret)?;
-        let mut body = json!({
-            "pricing": { "currency": req.currency, "amount": kobo_to_decimal(req.amount_kobo) },
-            "customer": { "email": req.email },
-            "reference": req.reference,
-            "metadata": flat_metadata(&req.metadata),
-            "expires_in_minutes": 60,
-        });
-        if let Some(cb) = req.callback_url {
-            body["success_url"] = cb.into();
-            body["cancel_url"] = cb.into();
-        }
-        let resp = self.client.post(format!("{}/v1/checkout-sessions", self.base(&key))).bearer_auth(&key).json(&body).send().await.map_err(gw)?;
-        let status = resp.status();
-        let v: Value = resp.json().await.map_err(gw)?;
-        if !status.is_success() {
-            return Err(gw(format!("bachs rejected the checkout ({status}): {}", err_detail(&v))));
-        }
-        let url = v["checkout_url"].as_str().ok_or_else(|| gw("bachs answered without a checkout_url"))?;
-        Ok(OpenedPayment { authorization_url: url.to_string(), gateway_ref: v["checkout_id"].as_str().map(str::to_string) })
+        self.open_checkout(req, false).await
+    }
+
+    async fn open_transfer_checkout(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        // Bank transfer only: the hosted page shows a one-off NGN account number for this order.
+        self.open_checkout(req, true).await
     }
 
     async fn check(&self, secret: &str) -> Result<String> {
@@ -462,5 +485,25 @@ mod tests {
         let g = BachsHttp::new();
         assert_eq!(g.base("sk_sandbox_abc"), "https://sandbox-api.bachs.io");
         assert_eq!(g.base("sk_live_abc"), "https://api.bachs.io");
+    }
+
+    #[test]
+    fn a_bank_transfer_checkout_is_restricted_to_bank_transfer() {
+        let req = InitializeRequest {
+            secret: "sk_live_x",
+            reference: "ord_A",
+            amount_kobo: 50_000,
+            currency: "NGN",
+            email: "a@b.com",
+            callback_url: Some("https://shop.example.com/order/ord_A"),
+            subaccount: None,
+            metadata: json!({ "order_id": "abc" }),
+        };
+        let card = checkout_body(&req, false);
+        assert!(card.get("payment_method_types").is_none(), "card checkout offers every method: {card}");
+        let transfer = checkout_body(&req, true);
+        assert_eq!(transfer["payment_method_types"], json!(["NGN_BANK_TRANSFER"]));
+        assert_eq!(transfer["pricing"]["amount"], "500.00");
+        assert_eq!(transfer["reference"], "ord_A", "the one-off account is tied to our order");
     }
 }

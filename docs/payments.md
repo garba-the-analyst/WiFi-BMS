@@ -18,8 +18,11 @@ Customers never see a provider's page for bank transfer, and see our own brandin
   amount (Paystack Charge API, Flutterwave `bank_transfer`, Monnify `init-payment`, Korapay `charges/bank-transfer`) and the
   portal shows bank, account, name and amount with Copy buttons and a countdown. It checks for the payment every 5 s and
   also confirms through the provider's webhook. "I have sent the money" asks the provider immediately. The provider's name is
-  never sent to the browser. Bachs is hosted-checkout only here (its virtual-account API is not wired into
-the transfer screen), so Bachs is tried for card payments only.
+  never sent to the browser. Bachs cannot show an account on our page, so when no other provider can,
+  the transfer button falls back to a Bachs hosted checkout restricted to bank transfer: the customer
+  sees a one-off account number (valid 30 minutes) on Bachs' page, tied to the order, and confirmation
+  arrives by the same webhook. Bachs' permanent virtual account is deliberately not used: one shared
+  number with no order tied to it.
 - **Card.** Card numbers are **not** typed into our own server: that would make you responsible for full PCI-DSS compliance
   (annual audit, network scans, liability for a breach). With Paystack the secure card box opens on top of our page (no redirect).
   Other providers' card pages open as before (their hosts need to be in the hotspot walled garden: see `deploy/routeros-hotspot.rsc`).

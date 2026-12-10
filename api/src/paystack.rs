@@ -166,6 +166,12 @@ pub trait Gateway: Send + Sync {
     async fn open_transfer(&self, _req: InitializeRequest<'_>) -> Result<TransferAccount> {
         Err(gw("this gateway cannot show a transfer account"))
     }
+    /// Open a hosted checkout restricted to bank transfer. The customer leaves our page and pays into a
+    /// one-off account number there (Bachs `NGN_BANK_TRANSFER` corridor), unlike `open_transfer` where the
+    /// account is shown on our own page. Used only when no provider can show an account inline.
+    async fn open_transfer_checkout(&self, _req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        Err(gw("this gateway has no bank-transfer checkout"))
+    }
     /// A cheap authenticated call that proves the keys work. Returns a short note for the admin screen.
     async fn check(&self, _secret: &str) -> Result<String> {
         Err(gw("this gateway cannot be tested from here"))

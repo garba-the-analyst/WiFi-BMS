@@ -77,6 +77,13 @@ impl Gateway for Fake {
         let i = self.initialize(req).await?;
         Ok(OpenedPayment { authorization_url: i.authorization_url, gateway_ref: if p == "bachs" { Some(format!("chk_{reference}")) } else { None } })
     }
+    async fn open_transfer_checkout(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        let p = provider_of(req.secret);
+        if self.down.lock().unwrap().contains(&p) {
+            return Err(AppError::Gateway(format!("{p} is down")));
+        }
+        Ok(OpenedPayment { authorization_url: format!("https://{p}.test/transfer/{}", req.reference), gateway_ref: Some(format!("chk_{}", req.reference)) })
+    }
     async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
         let p = provider_of(req.secret);
         if self.down.lock().unwrap().contains(&p) {
@@ -584,4 +591,23 @@ async fn only_the_system_admin_and_ceo_can_see_or_change_payment_gateways() {
     let (_, v) = w.call("POST", "/admin/login", None, Some(json!({ "email": "ceo@x.test", "password": "correct horse 42" }))).await;
     let t = v["token"].as_str().unwrap().to_string();
     assert_eq!(w.call("GET", "/admin/gateways", Some(&t), None).await.0, StatusCode::OK, "the CEO can");
+}
+
+#[tokio::test]
+async fn with_only_bachs_the_transfer_button_uses_its_bank_transfer_checkout() {
+    let Some(w) = world(true).await else { return };
+    // Paystack off: no provider can show an account on our own page.
+    sqlx::query("INSERT INTO tenant_gateways (tenant_id, provider, enabled, priority) VALUES ($1, 'paystack', false, 1)")
+        .bind(w.tenant)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+
+    let (s, v) = w.call("POST", "/orders", None, Some(json!({ "site": "site-1", "plan_id": w.plan_id, "phone": "08031112222", "method": "transfer" }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let reference = v["reference"].as_str().unwrap().to_string();
+    assert!(v["authorization_url"].as_str().unwrap().starts_with("https://bachs.test/transfer/"), "sent to Bachs bank-transfer checkout: {v}");
+    assert!(v.get("transfer").is_none(), "no inline account from Bachs: {v}");
+    assert_eq!(w.scalar_text("SELECT gateway FROM orders WHERE reference = $1", &reference).await.as_deref(), Some("bachs"));
+    assert_eq!(w.scalar_text("SELECT pay_method FROM orders WHERE reference = $1", &reference).await.as_deref(), Some("transfer"));
 }

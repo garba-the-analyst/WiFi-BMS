@@ -425,8 +425,11 @@ absolute counter values, and the platform stores the difference.
    arrives is usually a wrong webhook URL or secret in the provider's dashboard (docs/payments.md). Server log lines:
    `payment.webhook_rejected` (bad signature/secret), `payment not confirmed yet` (provider says not paid).
 4. A transfer of a **different amount** is never granted automatically. Refund it or top up the difference by agreement.
-5. `bank transfer is not available right now` on the portal: no enabled provider supports transfer, or all of them failed.
-   Enable Paystack, Flutterwave, Monnify or Korapay with working keys; check **Test keys**.
+5. `bank transfer is not available right now` on the portal: no enabled provider can take a transfer. An account
+   on our own page needs Paystack, Flutterwave, Monnify or Korapay with working keys (check **Test keys**);
+   with only Bachs enabled, the button instead opens Bachs' hosted page showing a one-off bank-transfer
+   account number for the order. If that page says no payment method is available, the `NGN_BANK_TRANSFER`
+   corridor is not enabled on the Bachs account.
 6. Card box does not open on the portal: the browser console says "Content Security Policy". Confirm `deploy/Caddyfile` allows
    `https://js.paystack.co` (script) and `https://checkout.paystack.com` (frame), then `docker compose up -d --build caddy`.
    If the script is blocked the portal falls back to the hosted page by itself. On the hotspot, the provider hosts must be in the
