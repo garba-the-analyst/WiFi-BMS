@@ -55,11 +55,13 @@ Test a restore. The `audit_log` hash chain survives a restore; verify with `/adm
 ```bash
 cd ~/wifi-bms && git pull
 docker compose build api caddy            # caddy rebuilds the web app (live graphs, gateways screen)
-docker compose --profile tools run --rm migrate   # applies 0009 (gateways), 0010 (link totals), 0011 (Korapay, transfer bookkeeping); skips ones already applied
+docker compose --profile tools run --rm migrate   # applies 0009 (gateways), 0010 (link totals), 0011 (Korapay, transfers), 0012 (drops speed profiles); skips ones already applied
 docker compose up -d api caddy
 curl -s https://<host>/healthz            # ok
 ```
-Take a backup first (see Backups). Migrations only add tables and columns; nothing is dropped.
+Take a backup first (see Backups). Migrations are additive except `0012_no_speed_ceiling.sql`, which drops the
+speed-profile columns and table: plans no longer carry a bandwidth ceiling, and the site agent strips any rate a
+still-old platform sends.
 After the upgrade: sign in, open **Payment gateways** (Paystack shows as before) and **Live**.
 Then update each site PC: `git pull`, rebuild and reinstall the site agent (`docs/site-setup.md`), `sudo systemctl restart site-agent`,
 and run `/ip firewall filter disable [find action=fasttrack-connection]` on the router if usage looked too low

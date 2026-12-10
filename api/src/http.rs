@@ -265,17 +265,39 @@ async fn provider_webhook(
     };
 
     // 2. Only collected money matters. Everything else is acknowledged and dropped.
-    let (reference, charge_id) = match action {
+    let (mut reference, charge_id, session_from_event) = match action {
         WebhookAction::Ignore { event } => {
             tx.commit().await?;
             return Ok(Json(Fulfilment::NotSuccessful { status: event }));
         }
-        WebhookAction::Paid { reference, charge_id } => (reference, charge_id),
+        WebhookAction::Paid { reference, charge_id, session_id } => (reference, charge_id, session_id),
     };
 
     // 3. Which provider opened this order's payment, and what is its checkout id there?
+    //    A notification may carry the checkout id but not our reference; match by that instead.
     let row: Option<(Option<String>, Option<String>)> =
         sqlx::query_as("SELECT gateway, gateway_ref FROM orders WHERE reference = $1").bind(&reference).fetch_optional(&mut *tx).await?;
+    let row = match row {
+        Some(r) => Some(r),
+        None => match &session_from_event {
+            Some(chk) => {
+                match sqlx::query_as::<_, (Option<String>, Option<String>, String)>(
+                    "SELECT gateway, gateway_ref, reference FROM orders WHERE gateway_ref = $1 ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(chk)
+                .fetch_optional(&mut *tx)
+                .await?
+                {
+                    Some((g, gr, found_ref)) => {
+                        reference = found_ref;
+                        Some((g, gr))
+                    }
+                    None => None,
+                }
+            }
+            None => None,
+        },
+    };
     tx.commit().await?;
     let Some((opened_by, session_id)) = row else {
         // Not an order of ours (or of this establishment). Acknowledge so the provider stops retrying.

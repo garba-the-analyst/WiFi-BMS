@@ -260,7 +260,8 @@ set on the router and adds only the missing entries:
 
 * `w2l-portal`: `wifi.waste2light.com`, Paystack (`api`, `checkout`, `js`, apex), Cloudflare
   Turnstile/insights, and Google Fonts;
-* `w2l-pay`: Korapay (`api`, `checkout`, `dashboard`, apex), Korahq and the Webflow CDN.
+* `w2l-pay`: Korapay (`api`, `checkout`, `dashboard`, apex), Korahq, Bachs (`checkout`, `api`, sandbox hosts)
+  and the Webflow CDN.
 
 Paste it into the router terminal after any portal/payment change, or run the same body from
 an external cron over SSH/REST. Check the result with:

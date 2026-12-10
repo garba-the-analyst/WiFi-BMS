@@ -127,7 +127,9 @@ pub enum WebhookAction {
     Ignore { event: String },
     /// The provider says our `reference` was paid. Never enough on its own:
     /// the caller must verify with the provider's API before granting anything.
-    Paid { reference: String, charge_id: Option<String> },
+    /// `session_id` is the provider's checkout id, for notifications that carry
+    /// it but not our reference (Bachs can omit `data.reference`).
+    Paid { reference: String, charge_id: Option<String>, session_id: Option<String> },
 }
 
 /// Extra identifiers that help a provider find the payment when verifying.

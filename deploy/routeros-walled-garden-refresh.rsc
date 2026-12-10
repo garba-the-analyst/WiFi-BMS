@@ -36,8 +36,8 @@
   } \
 }
 
-# Korapay/Korahq payment pages and the Webflow CDN behind the marketing site.
-:local payHosts {"api.korapay.com";"checkout.korapay.com";"dashboard.korapay.com";"korapay.com";"korahq.com";"www.korahq.com";"cdn.webflow.com"}; \
+# Korapay/Korahq and Bachs payment pages and the Webflow CDN behind the marketing site.
+:local payHosts {"api.korapay.com";"checkout.korapay.com";"dashboard.korapay.com";"korapay.com";"korahq.com";"www.korahq.com";"cdn.webflow.com";"checkout.bachs.io";"sandbox-checkout.bachs.io";"api.bachs.io";"sandbox-api.bachs.io"}; \
 :foreach h in=$payHosts do={ \
   :do { \
     :local ip [:resolve $h]; \
