@@ -1,4 +1,5 @@
-# Site-2 extra router config: management DHCP + remote-workspace hotspot.
+# Site-2 extra router config: management DHCP, remote-workspace hotspot and the
+# route/NAT/ARP needed to manage the remote CPEs and Archer from the LAN.
 #
 # Paste into Winbox -> New Terminal (or SSH) once. Every block is guarded,
 # so running it twice is safe.
@@ -100,11 +101,76 @@
   /ip hotspot ip-binding add address=10.20.0.11 type=bypassed comment="CPE remote"
 }
 
+# 5a. MAC bypasses are the fallback when the hotspot sees a CPE/Archer frame
+#     before it has matched the IP binding. They also keep the management path
+#     stable while a device is rebooting.
+:if ([:len [/ip hotspot ip-binding find where mac-address="C0:3A:55:FD:A9:E8" and server="hotspot-remote"]] = 0) do={
+  /ip hotspot ip-binding add server=hotspot-remote mac-address=C0:3A:55:FD:A9:E8 \
+    type=bypassed comment="CPE-A mac"
+}
+:if ([:len [/ip hotspot ip-binding find where mac-address="C0:3A:55:FD:A6:40" and server="hotspot-remote"]] = 0) do={
+  /ip hotspot ip-binding add server=hotspot-remote mac-address=C0:3A:55:FD:A6:40 \
+    type=bypassed comment="CPE-B mac"
+}
+:if ([:len [/ip hotspot ip-binding find where mac-address="60:83:E7:C8:4D:EA" and server="hotspot-remote"]] = 0) do={
+  /ip hotspot ip-binding add server=hotspot-remote mac-address=60:83:E7:C8:4D:EA \
+    type=bypassed comment="Archer lan mac"
+}
+
 # ---------------------------------------------------------------------------
-# 5b. Remote segment must be in LAN, or the default input firewall drops
+# 5b. The management LAN must reach the CPEs/Archer on the untagged remote
+#     segment, and their replies must come back. Without the address list and
+#     source-NAT the hotspot treats the replies as unauthenticated and drops
+#     them, which makes .2/.10/.11 flap. Static ARP removes the remaining
+#     first-packet/learning delays.
+#
+#     The accepts are appended before the customer-isolation drops in 5c, so
+#     they keep working on a rebuild. No :local is used across lines here:
+#     RouterOS drops `:local` variables between separately pasted lines.
+# ---------------------------------------------------------------------------
+:if ([:len [/ip firewall address-list find where list="remote-infra" and address="10.20.0.2"]] = 0) do={
+  /ip firewall address-list add list=remote-infra address=10.20.0.2 comment="Archer C60"
+}
+:if ([:len [/ip firewall address-list find where list="remote-infra" and address="10.20.0.10"]] = 0) do={
+  /ip firewall address-list add list=remote-infra address=10.20.0.10 comment="CPE-A"
+}
+:if ([:len [/ip firewall address-list find where list="remote-infra" and address="10.20.0.11"]] = 0) do={
+  /ip firewall address-list add list=remote-infra address=10.20.0.11 comment="CPE-B"
+}
+:if ([:len [/ip firewall filter find where comment="remote infra to mgmt"]] = 0) do={
+  /ip firewall filter add chain=forward action=accept src-address-list=remote-infra \
+    dst-address=192.168.88.0/24 comment="remote infra to mgmt"
+}
+:if ([:len [/ip firewall filter find where comment="mgmt to remote infra"]] = 0) do={
+  /ip firewall filter add chain=forward action=accept src-address=192.168.88.0/24 \
+    dst-address-list=remote-infra comment="mgmt to remote infra"
+}
+:if ([:len [/ip firewall nat find where comment="mgmt masq infra"]] = 0) do={
+  /ip firewall nat add chain=srcnat action=masquerade src-address=192.168.88.0/24 \
+    dst-address-list=remote-infra comment="mgmt masq infra"
+}
+
+:if ([:len [/ip arp find where address="10.20.0.2" and dynamic=no]] = 0) do={
+  /ip arp remove [find where address="10.20.0.2"]
+  /ip arp add address=10.20.0.2 mac-address=60:83:E7:C8:4D:EA interface=ether3 \
+    comment="Archer C60"
+}
+:if ([:len [/ip arp find where address="10.20.0.10" and dynamic=no]] = 0) do={
+  /ip arp remove [find where address="10.20.0.10"]
+  /ip arp add address=10.20.0.10 mac-address=C0:3A:55:FD:A9:E8 interface=ether3 \
+    comment="CPE-A"
+}
+:if ([:len [/ip arp find where address="10.20.0.11" and dynamic=no]] = 0) do={
+  /ip arp remove [find where address="10.20.0.11"]
+  /ip arp add address=10.20.0.11 mac-address=C0:3A:55:FD:A6:40 interface=ether3 \
+    comment="CPE-B"
+}
+
+# ---------------------------------------------------------------------------
+# 5c. Remote segment must be in LAN, or the default input firewall drops
 #     DHCP/DNS from the remote clients. Then mirror the main site's rules:
 #     no router admin from customers, no customer -> management, and no
-#     traffic between the two customer subnets.
+#     traffic between the two customer subnets. Keep these drops after 5b.
 # ---------------------------------------------------------------------------
 :if ([:len [/interface list member find where list="LAN" interface="ether3"]] = 0) do={
   /interface list member add list=LAN interface=ether3
@@ -127,7 +193,14 @@
 }
 
 # ---------------------------------------------------------------------------
-# 6. Show the result
+# 7. Walled garden (pre-login portal + payments)
+#    `home` device-mode blocks host-name entries, so this script does not add
+#    them. Run deploy/routeros-walled-garden-refresh.rsc after this script and
+#    again whenever a portal/payment IP changes.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# 8. Show the result
 # ---------------------------------------------------------------------------
 :put "---- management DHCP ----"
 /ip dhcp-server print

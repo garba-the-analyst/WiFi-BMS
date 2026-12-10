@@ -36,10 +36,6 @@ export function day(v) {
   return isNaN(d) ? '' : d.toLocaleDateString('en-NG', { month: 'short', day: 'numeric' })
 }
 
-export function speed(kbps) {
-  return kbps >= 1000 ? +(kbps / 1000).toFixed(1) + ' Mbps' : kbps + ' kbps'
-}
-
 /** "0801 234 5678" typed by a person is fine; this only checks it is plausible before we call the API. */
 export function plausiblePhone(p) {
   const d = String(p || '').replace(/[^\d+]/g, '')
@@ -79,13 +75,12 @@ export function mixHex(a, b, t) {
 }
 export const isHexColour = (c) => /^#[0-9a-fA-F]{6}$/.test(String(c || ''))
 
-/** Plan allowance as a sentence: "5 GB · 2 devices · 2 Mbps" style pieces, for admin tables. */
+/** Plan allowance as a sentence: "5 GB · 2 devices" style pieces, for admin tables. */
 export function planSummary(p) {
   const bits = []
   if (p.active_seconds) bits.push(duration(p.active_seconds) + ' of use')
   if (p.data_bytes) bits.push(bytes(p.data_bytes))
   bits.push(`${p.device_limit} device${p.device_limit === 1 ? '' : 's'}`)
-  bits.push(`${speed(p.down_kbps)} down / ${speed(p.up_kbps)} up`)
   return bits.join(' · ')
 }
 

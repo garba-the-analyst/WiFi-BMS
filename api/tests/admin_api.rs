@@ -36,7 +36,6 @@ struct World {
     slug: String,
     tenant: Uuid,
     site_id: Uuid,
-    profile: Uuid,
 }
 
 async fn world() -> Option<World> {
@@ -53,21 +52,22 @@ async fn world() -> Option<World> {
         .fetch_one(&admin)
         .await
         .unwrap();
-    let profile: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Std', 5000, 2000) RETURNING id")
-        .bind(tenant)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
     let state = AppState {
         pool: app,
         gateway: Arc::new(NoGateway),
         master_key: MasterKey::from_hex(&"00".repeat(32)).unwrap(),
-        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config {
+            hotspot_login_url: "http://10.10.0.1/login".into(),
+            public_base_url: "https://wifi.test".into(),
+            fallback_email_domain: "guest.test".into(),
+            trust_proxy: false,
+            require_2fa: false,
+        },
         limiter: Arc::new(RateLimiter::new()),
         sms: Arc::new(platform_api::sms::LogSms),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),
     };
-    Some(World { admin, state, slug, tenant, site_id, profile })
+    Some(World { admin, state, slug, tenant, site_id })
 }
 
 impl World {
@@ -90,8 +90,8 @@ impl World {
     }
 }
 
-fn plan_body(w: &World, name: &str) -> Value {
-    json!({ "name": name, "kind": "time", "price_kobo": 20000, "active_seconds": 7200, "valid_seconds": 86400, "speed_profile_id": w.profile })
+fn plan_body(_w: &World, name: &str) -> Value {
+    json!({ "name": name, "kind": "time", "price_kobo": 20000, "active_seconds": 7200, "valid_seconds": 86400 })
 }
 
 #[tokio::test]
@@ -156,22 +156,6 @@ async fn plans_are_validated_by_the_engine_and_edits_do_not_touch_sold_plans() {
     let (_, list, _) = w.call("GET", "/plans", Some(&t), None).await;
     assert_eq!(list[0]["price_kobo"], 25000);
     assert_eq!(list[0]["is_active"], false);
-    // Another tenant's speed profile cannot be used.
-    let other: Uuid = sqlx::query_scalar("INSERT INTO tenants (name, slug) VALUES ('o','o-'||substr(gen_random_uuid()::text,1,8)) RETURNING id")
-        .fetch_one(&w.admin)
-        .await
-        .unwrap();
-    let foreign: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1,'F',1000,1000) RETURNING id")
-        .bind(other)
-        .fetch_one(&w.admin)
-        .await
-        .unwrap();
-    let mut cross = plan_body(&w, "Cross");
-    cross["speed_profile_id"] = json!(foreign);
-    let (s, _, _) = w.call("POST", "/plans", Some(&t), Some(cross)).await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "a foreign profile must not be usable");
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM plans WHERE name = 'Cross'").fetch_one(&w.admin).await.unwrap();
-    assert_eq!(n, 0);
 }
 
 #[tokio::test]

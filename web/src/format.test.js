@@ -55,9 +55,9 @@ describe('brand colour', () => {
 })
 
 describe('plan and staff wording', () => {
-  it('summarises time, data, devices and speed', () => {
-    expect(planSummary({ active_seconds: 86400, data_bytes: null, device_limit: 1, down_kbps: 2000, up_kbps: 2000 })).toBe('1 day of use · 1 device · 2 Mbps down / 2 Mbps up')
-    expect(planSummary({ active_seconds: null, data_bytes: 5 * 1024 ** 3, device_limit: 3, down_kbps: 5000, up_kbps: 1000 })).toBe('5.0 GB · 3 devices · 5 Mbps down / 1 Mbps up')
+  it('summarises time, data and devices', () => {
+    expect(planSummary({ active_seconds: 86400, data_bytes: null, device_limit: 1 })).toBe('1 day of use · 1 device')
+    expect(planSummary({ active_seconds: null, data_bytes: 5 * 1024 ** 3, device_limit: 3 })).toBe('5.0 GB · 3 devices')
   })
   it('says how long ago', () => {
     const now = Date.parse('2026-11-18T12:00:00Z')

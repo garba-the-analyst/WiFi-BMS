@@ -152,7 +152,7 @@ the request carries **`Framed-IP-Address`** (the session's address). Sending onl
 **Verify manually** (expect `CoA-ACK`):
 
 ```bash
-printf 'User-Name = "<ticket-user>"\nFramed-IP-Address = "<session-ip>"\nMikrotik-Rate-Limit = "2000k/2000k"\n' \
+printf 'User-Name = "<ticket-user>"\nFramed-IP-Address = "<session-ip>"\nSession-Timeout = "3600"\n' \
   | radclient -x -t 3 -r 1 <router-ip>:3799 coa <RADIUS_SECRET>
 ```
 
@@ -237,7 +237,8 @@ address and secret.
 This is real on RouterOS 7 in **home** device mode: the hotspot is allowed, but every static
 `/ip hotspot walled-garden` (host-name) entry is marked inactive with that comment and allows
 nothing. The separate `/ip hotspot walled-garden ip` (address) list is not affected. That is why
-the portal and Paystack still work: their current Cloudflare addresses are in the IP list.
+the portal, Paystack and Korapay still work: their current Cloudflare addresses are in the IP
+list.
 
 Check the three tables:
 
@@ -252,6 +253,20 @@ Add or refresh an address (resolve it from a machine behind the router first):
 ```
 getent ahostsv4 js.paystack.co
 /ip hotspot walled-garden ip add dst-address=<ip> comment=w2l-pay
+```
+
+The repository ships `deploy/routeros-walled-garden-refresh.rsc`, which resolves the whole
+set on the router and adds only the missing entries:
+
+* `w2l-portal`: `wifi.waste2light.com`, Paystack (`api`, `checkout`, `js`, apex), Cloudflare
+  Turnstile/insights, and Google Fonts;
+* `w2l-pay`: Korapay (`api`, `checkout`, `dashboard`, apex), Korahq and the Webflow CDN.
+
+Paste it into the router terminal after any portal/payment change, or run the same body from
+an external cron over SSH/REST. Check the result with:
+
+```
+/ip hotspot walled-garden ip print terse
 ```
 
 The durable fix is to switch the router to **advanced** device mode, which activates the host
@@ -321,7 +336,7 @@ exact whatever FastTrack does; compare them with the Overview. The platform alre
 agent reports those counters every 15 s (`/v1/node/wan`) and the Overview shows them as
 "Internet used (measured at the router, exact)".
 
-**Fix (makes per-customer counts and speed limits correct; reversible).**
+**Fix (makes per-customer counts correct; reversible).**
 
 ```
 /ip firewall filter disable [find action=fasttrack-connection]
@@ -332,8 +347,8 @@ Cost: the router's CPU does more work per packet. On a small router (hAP/RB951) 
 use a stronger router, or accept the exact link total instead of per-customer figures. To undo:
 `/ip firewall filter enable [find action=fasttrack-connection]`.
 
-**Also true with FastTrack on:** customers' speed plans (`Mikrotik-Rate-Limit`) are NOT enforced, because queues
-are skipped too. That is a second reason to disable it on a hotspot.
+**Also true with FastTrack on:** per-user accounting is bypassed, because fasttracked packets
+skip the queue path entirely. That is a second reason to disable it on a hotspot.
 
 **Avoid.** Never re-import MikroTik's default firewall onto a hotspot router without removing the FastTrack
 rule. `deploy/routeros-hotspot.rsc` disables it. Do not "fix" the numbers by adding the WAN total to sessions:
@@ -415,6 +430,40 @@ absolute counter values, and the platform stores the difference.
    `https://js.paystack.co` (script) and `https://checkout.paystack.com` (frame), then `docker compose up -d --build caddy`.
    If the script is blocked the portal falls back to the hosted page by itself. On the hotspot, the provider hosts must be in the
    walled garden before login.
+
+## 15. A customer says the speed is poor
+
+**First, confirm there is no per-user queue.** Plans deliberately carry no bandwidth ceiling
+(time/data budgets only), and neither the platform nor the site agent ever sends a
+`Mikrotik-Rate-Limit`, so no `<hotspot-...>` dynamic queue should exist:
+
+```
+/queue simple print stats          # should be empty while nobody is connected
+/ip hotspot active print
+```
+
+If a dynamic queue with a `max-limit` is present, an older platform/agent build is still
+capping the session: rebuild and reinstall the site agent (it strips any rate attribute),
+and redeploy the platform without speed profiles (migration `0012_no_speed_ceiling.sql`).
+
+What is left is the site's real capacity, which every customer shares:
+
+* the router forwards roughly **35-40 Mbps total** on this box (RB951Ui-2HnD, 600 MHz, FastTrack
+  deliberately off for per-user accounting). CPU reaches 55-100% at that rate and occasionally
+  stalls `/rest` for 2-2.5 s, which is why the agent's live read now uses a 4 s timeout and one retry;
+* the 5 GHz CPE link is 144 Mbps PHY (`-5 dBm`, 100 Mbps Ethernet at the remote end);
+* the WAN itself measured ~41 Mbps to Cloudflare and ~35 Mbps to Google through the router.
+
+So with several customers downloading at once, each one feels slow even though no plan caps
+them. There is no setting to raise: the fix is fewer simultaneous heavy downloads, a faster
+router, or a bigger WAN link.
+
+Other things that look like "slow internet":
+
+* a client on the 2.4 GHz `Waste2Light Workspace` radio far from the router: check its
+  `signal-strength` and `tx-rate` in `/interface wireless registration-table`;
+* the main EAPs being offline, leaving customers on the router's weaker built-in radio (or on
+  a 2.4 GHz band). Power/uplink the EAPs first, and prefer the 5 GHz SSID.
 
 ## Quick triage checklist
 

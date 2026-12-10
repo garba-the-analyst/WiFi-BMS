@@ -45,7 +45,7 @@ Sign-in is two steps: `POST /admin/login {email, password}` returns `{challenge,
 | POST | `/admin/orders/:id/refund` | ceo. One transaction under the order lock: Paystack refund (rolls back if Paystack refuses), or wallet credit; cash and voucher orders are refunded by hand |
 | POST | `/admin/vouchers/manual` `{plan_id, site, account_id?\|phone?, method: cash\|transfer}` (price always comes from the plan) | customer_rep |
 | GET | `/admin/vouchers?kind=manual\|special&q=` | customer_rep (special ones only for admin and above) |
-| POST | `/admin/vouchers/special` `{label, site, devices, count (1-50), valid_for?, down_kbps?, up_kbps?}`, `/admin/vouchers/:id/revoke` | admin |
+| POST | `/admin/vouchers/special` `{label, site, devices, count (1-50), valid_for?}`, `/admin/vouchers/:id/revoke` | admin |
 | GET | `/admin/complaints?status=&q=`, `/admin/complaints/:id` · PUT same `{status?, assign?: "me"\|"none"}` · POST `/admin/complaints/:id/notes` `{body}` | customer_rep |
 | GET | `/admin/errors?state=&source=&severity=&site=&q=&before=&limit=`, `/admin/errors.csv`, `/admin/errors/summary`, `/admin/errors/:id` | customer_rep |
 | POST | `/admin/errors/:id/resolve` `{all_same?}` | admin |
@@ -64,7 +64,8 @@ Sign-in is two steps: `POST /admin/login {email, password}` returns `{challenge,
 ### Plans
 `POST /admin/plans` takes `kind` (`time`, `data` or `hybrid`), `price_kobo`, and:
 `duration {unit: hour|day|week|month, count}` (connected time), `data_bytes`, `valid_for {unit, count}` (expiry after first use),
-`device_limit`, and speed as `down_kbps`/`up_kbps` or `speed_profile_id`. Leave speed out for **2 Mbps up and down**.
+`device_limit`. There is no speed setting: plans are bounded only by time and/or data, and no
+`Mikrotik-Rate-Limit` is sent to the router.
 Seconds can be given directly with `active_seconds` / `valid_seconds`.
 
 ## Site agent (`nt_` token)

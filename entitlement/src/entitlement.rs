@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use crate::plan::{Plan, PlanError, SpeedProfile};
-use crate::{local_day, UnixSecs, INTERIM_SECS};
+use crate::plan::{Plan, PlanError};
+use crate::{UnixSecs, INTERIM_SECS};
 
 /// Lifecycle of a purchase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,9 +36,6 @@ pub struct Entitlement {
     pub remaining_active_secs: Option<u32>,
     /// Bytes left. `None` when the plan has no data budget.
     pub remaining_bytes: Option<u64>,
-    /// Local day number that `fup_bytes_today` belongs to.
-    pub fup_day: Option<i64>,
-    pub fup_bytes_today: u64,
 }
 
 impl Entitlement {
@@ -59,8 +56,6 @@ impl Entitlement {
             granted_at: now,
             activated_at,
             expires_at,
-            fup_day: None,
-            fup_bytes_today: 0,
         })
     }
 
@@ -99,20 +94,12 @@ impl Entitlement {
         }
     }
 
-    /// True when today's fair-use cap has been reached.
-    pub fn fair_use_throttled(&self, now: UnixSecs, tz_offset_secs: i32) -> bool {
-        match &self.plan.fair_use {
-            Some(fu) => self.fup_day == Some(local_day(now, tz_offset_secs)) && self.fup_bytes_today >= fu.daily_bytes,
-            None => false,
-        }
-    }
-
     /// The limits to hand to the router for a new or refreshed session.
     ///
     /// Call this again whenever you want to refresh the router, for example
     /// after idle gaps: `session_timeout_secs` shrinks to the remaining active
     /// time, and the site agent pushes the new value with a RADIUS CoA.
-    pub fn session_limits(&self, now: UnixSecs, tz_offset_secs: i32) -> Result<SessionLimits, LimitError> {
+    pub fn session_limits(&self, now: UnixSecs, _tz_offset_secs: i32) -> Result<SessionLimits, LimitError> {
         if !self.is_usable(now) {
             return Err(LimitError::NotUsable(if now >= self.expires_at {
                 Status::Expired
@@ -127,18 +114,11 @@ impl Entitlement {
             Some(rem) => rem.min(until_expiry),
             None => until_expiry,
         };
-        let throttled = self.fair_use_throttled(now, tz_offset_secs);
-        let speed = match (&self.plan.fair_use, throttled) {
-            (Some(fu), true) => fu.throttled.clone(),
-            _ => self.plan.speed.clone(),
-        };
         Ok(SessionLimits {
             session_timeout_secs,
             idle_timeout_secs: self.plan.idle_timeout_secs,
             interim_secs: INTERIM_SECS,
-            speed,
             total_limit_bytes: self.remaining_bytes,
-            throttled,
         })
     }
 }
@@ -152,11 +132,8 @@ pub struct SessionLimits {
     pub idle_timeout_secs: u32,
     /// Accounting update interval.
     pub interim_secs: u32,
-    pub speed: SpeedProfile,
     /// Bytes the router may still pass in total, if the plan has a data budget.
     pub total_limit_bytes: Option<u64>,
-    /// Whether the fair-use speed is currently in force.
-    pub throttled: bool,
 }
 
 /// Why no session limits could be produced.

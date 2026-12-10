@@ -35,7 +35,6 @@
           <div v-if="sites.length > 1"><label for="ss">Site</label><select id="ss" v-model="s.site"><option v-for="x in sites" :key="x.slug" :value="x.slug">{{ x.name }}</option></select></div>
           <div><label for="sd">Devices at once</label><input id="sd" v-model.number="s.devices" type="number" min="1" max="10" required /></div>
           <div><label for="sc">How many codes</label><input id="sc" v-model.number="s.count" type="number" min="1" max="50" required /></div>
-          <div><label for="sb">Speed (Mbps down / up)</label><div class="row" style="flex-wrap:nowrap"><input id="sb" v-model.number="s.down" type="number" min="0.1" step="0.1" aria-label="Download Mbps" /><input v-model.number="s.up" type="number" min="0.1" step="0.1" aria-label="Upload Mbps" /></div></div>
         </div>
         <label class="check"><input v-model="s.ends" type="checkbox" /> Stops working after a set time</label>
         <div v-if="s.ends" class="row" style="flex-wrap:nowrap;max-width:300px"><input v-model.number="s.count_n" type="number" min="1" aria-label="Amount" /><select v-model="s.unit" aria-label="Unit"><option v-for="u in ['hour', 'day', 'week', 'month']" :key="u" :value="u">{{ u }}s</option></select></div>
@@ -66,7 +65,7 @@ const cfg = config()
 const sites = computed(() => (cfg.sites && cfg.sites.length ? cfg.sites : [{ slug: cfg.site, name: cfg.site }]))
 const plans = ref([]), rows = ref([]), kind = ref(''), q = ref(''), error = ref(''), info = ref(''), busy = ref(false), issued = ref(null)
 const m = ref({ plan_id: '', site: cfg.site, to: 'code', phone: '', account_id: '', method: 'cash' }), mq = ref(''), found = ref([]), mErr = ref('')
-const s = ref({ label: '', site: cfg.site, devices: 1, count: 1, down: 2, up: 2, ends: false, count_n: 1, unit: 'month' }), sErr = ref('')
+const s = ref({ label: '', site: cfg.site, devices: 1, count: 1, ends: false, count_n: 1, unit: 'month' }), sErr = ref('')
 const prettyCode = (c) => (c && c.length === 8 ? c.slice(0, 4) + ' ' + c.slice(4) : c)
 
 async function load() { try { rows.value = await admin.vouchers({ kind: kind.value, q: q.value, limit: 100 }) } catch (e) { error.value = e.message } }
@@ -86,7 +85,7 @@ async function special() {
   sErr.value = ''; busy.value = true
   const f = s.value
   try {
-    const r = await admin.specialVoucher({ label: f.label, site: f.site, devices: f.devices, count: f.count, down_kbps: Math.round(f.down * 1000), up_kbps: Math.round(f.up * 1000), valid_for: f.ends ? { unit: f.unit, count: f.count_n } : undefined })
+    const r = await admin.specialVoucher({ label: f.label, site: f.site, devices: f.devices, count: f.count, valid_for: f.ends ? { unit: f.unit, count: f.count_n } : undefined })
     issued.value = { title: `${r.vouchers.length} special voucher${r.vouchers.length === 1 ? '' : 's'} for ${r.label}`, note: `Ends: ${r.ends}.`, codes: r.vouchers.map((v) => v.access_code) }
     s.value.label = ''; await load()
   } catch (e) { sErr.value = e.message } finally { busy.value = false }

@@ -176,12 +176,6 @@ pub struct SpecialVoucher {
     /// Stop working after this long (counted from first use). Leave out for no end date.
     #[serde(default)]
     pub valid_for: Option<Duration>,
-    #[serde(default)]
-    pub speed_profile_id: Option<Uuid>,
-    #[serde(default)]
-    pub down_kbps: Option<i32>,
-    #[serde(default)]
-    pub up_kbps: Option<i32>,
     /// How many codes to make (1 to 50).
     #[serde(default = "one_usize")]
     pub count: usize,
@@ -208,19 +202,17 @@ pub async fn special_voucher(st: &AppState, tenant: &str, h: &HeaderMap, req: Sp
     };
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let site = site_id(&mut tx, &req.site).await?;
-    let profile = crate::admin::resolve_profile(&mut tx, a.tenant, req.speed_profile_id, req.down_kbps, req.up_kbps).await?;
     let plan_name = format!("Special: {} ({})", label.chars().take(60).collect::<String>(), &Uuid::new_v4().simple().to_string()[..6]);
     // No time or data budget worth the name: the active-time allowance equals the whole validity window.
     let plan_id: Uuid = sqlx::query_scalar(
         "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, activate_on_first_use, unused_expiry_seconds,
-                            device_limit, speed_profile_id, is_active, is_special, description)
-         VALUES ($1, $2, 'time', 0, $3, $3, true, $3, $4, $5, false, true, 'Unlimited voucher issued by staff') RETURNING id",
+                            device_limit, is_active, is_special, description)
+         VALUES ($1, $2, 'time', 0, $3, $3, true, $3, $4, false, true, 'Unlimited voucher issued by staff') RETURNING id",
     )
     .bind(a.tenant)
     .bind(&plan_name)
     .bind(validity)
     .bind(req.devices)
-    .bind(profile)
     .fetch_one(&mut *tx)
     .await?;
     let plan = load_plan(&mut tx, plan_id).await.map_err(|e| match e {

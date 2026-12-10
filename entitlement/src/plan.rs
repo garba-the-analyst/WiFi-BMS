@@ -1,4 +1,5 @@
-//! What is sold: a [`Plan`] and the [`SpeedProfile`] attached to it.
+//! What is sold: a [`Plan`]. Plans are bounded only by time and/or data
+//! (see [`PlanKind`]); there is deliberately no per-plan speed ceiling.
 
 use std::fmt;
 
@@ -13,40 +14,6 @@ pub enum PlanKind {
     Data,
     /// Both budgets apply; the first to run out ends access.
     Hybrid,
-}
-
-/// Optional burst allowance: the customer may exceed the base rate briefly.
-/// All rates are kilobits per second.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Burst {
-    pub down_kbps: u32,
-    pub up_kbps: u32,
-    /// Average rate above which the burst stops being granted.
-    pub threshold_kbps: u32,
-    /// Window, in seconds, over which the average is measured.
-    pub time_secs: u32,
-}
-
-/// Download and upload rate. It is kept separate from the plan so a speed
-/// change never means editing every plan.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct SpeedProfile {
-    pub down_kbps: u32,
-    pub up_kbps: u32,
-    pub burst: Option<Burst>,
-    /// Queue priority, 1 (highest) to 8 (lowest).
-    pub priority: u8,
-}
-
-/// Fair-use policy: after `daily_bytes` in one local day, the customer is moved
-/// to the slower `throttled` profile until local midnight.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct FairUse {
-    pub daily_bytes: u64,
-    pub throttled: SpeedProfile,
 }
 
 /// A product the operator sells. The budgets, validity and limits here are
@@ -71,12 +38,10 @@ pub struct Plan {
     pub device_limit: u8,
     /// Minimum seconds between device swaps once all slots are full.
     pub swap_cooldown_secs: u32,
-    pub speed: SpeedProfile,
     /// Bytes moved in one accounting interval for the minute to count as active.
     pub active_threshold_bytes: u64,
     /// A device with no active minutes for this long is disconnected.
     pub idle_timeout_secs: u32,
-    pub fair_use: Option<FairUse>,
 }
 
 /// Why a plan definition is not valid.
@@ -89,7 +54,6 @@ pub enum PlanError {
     ZeroBudget,
     ZeroValidity,
     ZeroDeviceLimit,
-    ZeroFairUseCap,
 }
 
 impl fmt::Display for PlanError {
@@ -102,7 +66,6 @@ impl fmt::Display for PlanError {
             PlanError::ZeroBudget => "a budget must be greater than zero",
             PlanError::ZeroValidity => "validity must be greater than zero",
             PlanError::ZeroDeviceLimit => "a plan must allow at least one device",
-            PlanError::ZeroFairUseCap => "the fair-use cap must be greater than zero",
         };
         f.write_str(msg)
     }
@@ -148,9 +111,6 @@ impl Plan {
         }
         if self.device_limit == 0 {
             return Err(PlanError::ZeroDeviceLimit);
-        }
-        if matches!(&self.fair_use, Some(fu) if fu.daily_bytes == 0) {
-            return Err(PlanError::ZeroFairUseCap);
         }
         Ok(())
     }

@@ -128,17 +128,11 @@ async fn world(with_bachs: bool) -> Option<World> {
     let slug = format!("g-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let tenant: Uuid = sqlx::query_scalar("INSERT INTO tenants (name, slug) VALUES ($1, $1) RETURNING id").bind(&slug).fetch_one(&admin).await.unwrap();
     sqlx::query("INSERT INTO sites (tenant_id, name, slug) VALUES ($1, 'Site 1', 'site-1')").bind(tenant).execute(&admin).await.unwrap();
-    let profile: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Std', 5000, 2000) RETURNING id")
-        .bind(tenant)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
     let plan_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id, device_limit, swap_cooldown_s)
-         VALUES ($1, 'Daily', 'time', 50000, 86400, 86400, $2, 1, 86400) RETURNING id",
+        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, device_limit, swap_cooldown_s)
+         VALUES ($1, 'Daily', 'time', 50000, 86400, 86400, 1, 86400) RETURNING id",
     )
     .bind(tenant)
-    .bind(profile)
     .fetch_one(&admin)
     .await
     .unwrap();
@@ -162,7 +156,13 @@ async fn world(with_bachs: bool) -> Option<World> {
         pool: app,
         gateway: fake.clone(),
         master_key: key.clone(),
-        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config {
+            hotspot_login_url: "http://10.10.0.1/login".into(),
+            public_base_url: "https://wifi.test".into(),
+            fallback_email_domain: "guest.test".into(),
+            trust_proxy: false,
+            require_2fa: false,
+        },
         limiter: Arc::new(platform_api::auth::RateLimiter::new()),
         sms: Arc::new(platform_api::sms::LogSms),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),

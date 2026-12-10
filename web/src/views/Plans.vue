@@ -67,7 +67,7 @@
 import { ref, onMounted } from 'vue'
 import { portal, config } from '../api'
 import { hotspot } from '../hotspot'
-import { naira, duration, bytes, speed, plausiblePhone } from '../format'
+import { naira, duration, bytes, plausiblePhone } from '../format'
 import Notice from '../components/Notice.vue'
 import TransferPay from '../components/TransferPay.vue'
 import { openCard } from '../pay'
@@ -87,7 +87,6 @@ function describe(p) {
   if (p.kind !== 'data' && p.active_seconds) parts.push(duration(p.active_seconds) + ' of use')
   if (p.kind !== 'time' && p.data_bytes) parts.push(bytes(p.data_bytes))
   parts.push(p.device_limit === 1 ? '1 device' : p.device_limit + ' devices')
-  parts.push(speed(p.down_kbps))
   parts.push('valid ' + duration(p.valid_seconds))
   return parts.join(' · ')
 }

@@ -16,7 +16,7 @@
 //! engine in `accounting()`. The router only carries out what we answer.
 
 use axum::http::HeaderMap;
-use entitlement::radius::{mikrotik_rate_limit, reply_attributes};
+use entitlement::radius::reply_attributes;
 use entitlement::{apply_usage, select_index, Action, BindError, DeviceSlots, DisconnectReason, SessionState, Status, UsageSample};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Row};
@@ -416,7 +416,7 @@ pub async fn authorize(state: &AppState, node: NodeCtx, req: AuthorizeRequest) -
         None,
         "radius.accept",
         Some(("entitlement", &chosen.id.to_string())),
-        serde_json::json!({ "device": mac, "os": info.os_family, "throttled": limits.throttled }),
+        serde_json::json!({ "device": mac, "os": info.os_family }),
     )
     .await?;
     tx.commit().await?;
@@ -466,18 +466,16 @@ pub struct AccountingReply {
     /// `continue` or `disconnect`.
     pub action: &'static str,
     pub reason: Option<String>,
-    /// The speed the router should be using right now (changes when fair use kicks in).
-    pub rate_limit: Option<String>,
     /// Remaining seconds the router should allow, refreshed each update.
     pub session_timeout_secs: Option<u32>,
 }
 
-fn cont(rate: Option<String>, timeout: Option<u32>) -> AccountingReply {
-    AccountingReply { action: "continue", reason: None, rate_limit: rate, session_timeout_secs: timeout }
+fn cont(timeout: Option<u32>) -> AccountingReply {
+    AccountingReply { action: "continue", reason: None, session_timeout_secs: timeout }
 }
 
 fn stop(reason: &str) -> AccountingReply {
-    AccountingReply { action: "disconnect", reason: Some(reason.to_string()), rate_limit: None, session_timeout_secs: None }
+    AccountingReply { action: "disconnect", reason: Some(reason.to_string()), session_timeout_secs: None }
 }
 
 fn end_reason_for(r: DisconnectReason) -> &'static str {
@@ -499,10 +497,6 @@ fn end_reason_from_cause(cause: Option<&str>) -> &'static str {
         _ => "error",
     }
 }
-
-/// Throttled speed when we slow a sharing device: the plan's own fair-use
-/// profile if it has one, otherwise a fixed 1 Mbps.
-const FALLBACK_THROTTLE: &str = "1000k/1000k";
 
 pub async fn accounting(state: &AppState, node: NodeCtx, req: AccountingRequest) -> Result<AccountingReply> {
     let mac = normalise_mac(&req.mac)?;
@@ -555,7 +549,7 @@ async fn start(tx: &mut PgConnection, node: NodeCtx, req: &AccountingRequest, ma
         )
         .await?;
     }
-    Ok(cont(None, None))
+    Ok(cont(None))
 }
 
 async fn update(tx: &mut PgConnection, node: NodeCtx, req: &AccountingRequest, mac: &str) -> Result<AccountingReply> {
@@ -683,19 +677,15 @@ async fn update(tx: &mut PgConnection, node: NodeCtx, req: &AccountingRequest, m
             serde_json::json!({ "reason": reason, "device": mac, "active_seconds": state.active_secs, "bytes": state.bytes }),
         )
         .await?;
-        return Ok(if req.status == "stop" { cont(None, None) } else { stop(&text) });
+        return Ok(if req.status == "stop" { cont(None) } else { stop(&text) });
     }
 
     // Still connected: tell the router what to enforce from now on.
     match loaded.ent.session_limits(now, tz) {
-        Ok(l) => {
-            let rate = if tether_response == Response::Throttle {
-                loaded.ent.plan.fair_use.as_ref().map(|f| mikrotik_rate_limit(&f.throttled)).unwrap_or_else(|| FALLBACK_THROTTLE.to_string())
-            } else {
-                mikrotik_rate_limit(&l.speed)
-            };
-            Ok(cont(Some(rate), Some(l.session_timeout_secs)))
-        }
+        // No rate is ever sent: plans carry no bandwidth ceiling. Tethering
+        // detection can still disconnect (Response::Disconnect above); it can
+        // no longer slow a session down, because there is no slower speed.
+        Ok(l) => Ok(cont(Some(l.session_timeout_secs))),
         Err(_) => Ok(stop("no time or data left")),
     }
 }

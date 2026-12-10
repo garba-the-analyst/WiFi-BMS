@@ -68,17 +68,11 @@ async fn world() -> Option<World> {
         .await
         .unwrap();
     let _ = site;
-    let profile: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Std', 5000, 2000) RETURNING id")
-        .bind(tenant)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
     let plan_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id, device_limit, swap_cooldown_s)
-         VALUES ($1, 'Hourly', 'time', 10000, 3600, 86400, $2, 1, 86400) RETURNING id",
+        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, device_limit, swap_cooldown_s)
+         VALUES ($1, 'Hourly', 'time', 10000, 3600, 86400, 1, 86400) RETURNING id",
     )
     .bind(tenant)
-    .bind(profile)
     .fetch_one(&admin)
     .await
     .unwrap();
@@ -94,7 +88,13 @@ async fn world() -> Option<World> {
         pool: app,
         gateway: Arc::new(OkGateway),
         master_key: key,
-        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config {
+            hotspot_login_url: "http://10.10.0.1/login".into(),
+            public_base_url: "https://wifi.test".into(),
+            fallback_email_domain: "guest.test".into(),
+            trust_proxy: false,
+            require_2fa: false,
+        },
         limiter: Arc::new(RateLimiter::new()),
         sms: sms.clone(),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),
@@ -337,10 +337,8 @@ fn sample_plan() -> entitlement::Plan {
         unused_expiry_seconds: 90 * 86_400,
         device_limit: 1,
         swap_cooldown_secs: 86_400,
-        speed: entitlement::SpeedProfile { down_kbps: 5000, up_kbps: 2000, burst: None, priority: 8 },
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
-        fair_use: None,
     }
 }
 

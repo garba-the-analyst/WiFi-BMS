@@ -118,7 +118,9 @@ impl Central for HttpCentral {
 
     async fn live(&self, samples: &[crate::live::LiveSample]) -> Result<(), CentralError> {
         // A live reading is worthless a few seconds late, so a slow answer is abandoned rather than awaited.
-        match tokio::time::timeout(Duration::from_secs(2), self.post::<_, serde_json::Value>("/v1/node/live", &serde_json::json!({ "samples": samples }))).await
+        // Measured from this site, one push takes 0.8-1.4 s (TLS to the hosted portal included), so the old
+        // 2 s limit dropped a batch most minutes. Four seconds still keeps "live" honest and rides out jitter.
+        match tokio::time::timeout(Duration::from_secs(4), self.post::<_, serde_json::Value>("/v1/node/live", &serde_json::json!({ "samples": samples }))).await
         {
             Ok(r) => r.map(|_| ()),
             Err(_) => Err(CentralError::Unreachable("live push timed out".into())),

@@ -403,7 +403,7 @@ pub async fn customer_detail(st: &AppState, tenant: &str, h: &HeaderMap, id: Uui
 }
 
 // ---------------------------------------------------------------------------
-// Plans and speed profiles
+// Plans
 // ---------------------------------------------------------------------------
 
 pub async fn list_plans(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Value> {
@@ -412,17 +412,14 @@ pub async fn list_plans(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Va
     let v = json_of(
         &mut tx,
         "SELECT p.id, p.name, p.kind::text AS kind, p.price_kobo, p.active_seconds, p.data_bytes, p.valid_seconds, p.activate_on_first_use,
-            p.device_limit, p.swap_cooldown_s, p.fup_daily_bytes, p.is_active, p.description, s.name AS speed_profile, s.down_kbps, s.up_kbps, p.speed_profile_id,
+            p.device_limit, p.swap_cooldown_s, p.is_active, p.description,
             (SELECT COALESCE(jsonb_agg(jsonb_build_object('site_id', x.site_id, 'price_kobo', x.price_kobo)), '[]'::jsonb) FROM plan_sites x WHERE x.plan_id = p.id) AS sites
-        FROM plans p JOIN speed_profiles s ON s.id = p.speed_profile_id WHERE NOT p.is_special ORDER BY p.price_kobo, p.name",
+        FROM plans p WHERE NOT p.is_special ORDER BY p.price_kobo, p.name",
     )
     .await?;
     tx.commit().await?;
     Ok(v)
 }
-
-/// Bandwidth for a device when nothing else is chosen: 2 Mbps down and up.
-pub const DEFAULT_KBPS: i32 = 2000;
 
 #[derive(Debug, Deserialize)]
 pub struct PlanIn {
@@ -452,17 +449,6 @@ pub struct PlanIn {
     pub device_limit: i16,
     #[serde(default = "day")]
     pub swap_cooldown_s: i32,
-    /// Bandwidth per device: pick a saved profile, or give speeds in kbps, or leave out for 2 Mbps up and down.
-    #[serde(default)]
-    pub speed_profile_id: Option<Uuid>,
-    #[serde(default)]
-    pub down_kbps: Option<i32>,
-    #[serde(default)]
-    pub up_kbps: Option<i32>,
-    #[serde(default)]
-    pub fup_daily_bytes: Option<i64>,
-    #[serde(default)]
-    pub fup_speed_profile_id: Option<Uuid>,
     #[serde(default)]
     pub description: Option<String>,
 }
@@ -474,60 +460,6 @@ fn one() -> i16 {
 }
 fn day() -> i32 {
     86_400
-}
-
-/// Pick the speed profile for a plan or voucher: an existing id, or one matching the given kbps
-/// (created on first use), or the default 2 Mbps.
-pub async fn resolve_profile(conn: &mut PgConnection, tenant: Uuid, id: Option<Uuid>, down: Option<i32>, up: Option<i32>) -> Result<Uuid> {
-    if let Some(id) = id {
-        let ok: Option<Uuid> = sqlx::query_scalar("SELECT id FROM speed_profiles WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?;
-        return ok.ok_or_else(|| AppError::BadRequest("that speed profile does not exist".into()));
-    }
-    let (d, u) = match (down, up) {
-        (None, None) => (DEFAULT_KBPS, DEFAULT_KBPS),
-        (Some(d), Some(u)) => (d, u),
-        (Some(d), None) => (d, d),
-        (None, Some(u)) => (u, u),
-    };
-    if !(64..=1_000_000).contains(&d) || !(64..=1_000_000).contains(&u) {
-        return Err(AppError::BadRequest("speeds must be between 64 kbps and 1,000,000 kbps".into()));
-    }
-    if let Some(found) = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM speed_profiles WHERE down_kbps = $1 AND up_kbps = $2 AND burst_down_kbps IS NULL AND burst_up_kbps IS NULL ORDER BY created_at LIMIT 1",
-    )
-    .bind(d)
-    .bind(u)
-    .fetch_optional(&mut *conn)
-    .await?
-    {
-        return Ok(found);
-    }
-    let name = if d == u { format!("{} Mbps", trim_mbps(d)) } else { format!("{} down / {} up Mbps", trim_mbps(d), trim_mbps(u)) };
-    // A taken name (same words, different burst settings) gets a numeric tail rather than an error.
-    for n in 0..20 {
-        let candidate = if n == 0 { name.clone() } else { format!("{name} ({n})") };
-        let r: Option<Uuid> =
-            sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING id")
-                .bind(tenant)
-                .bind(&candidate)
-                .bind(d)
-                .bind(u)
-                .fetch_optional(&mut *conn)
-                .await?;
-        if let Some(id) = r {
-            return Ok(id);
-        }
-    }
-    Err(AppError::Internal("could not name a speed profile".into()))
-}
-
-fn trim_mbps(kbps: i32) -> String {
-    let m = kbps as f64 / 1000.0;
-    if (m - m.round()).abs() < 0.0005 {
-        format!("{}", m.round() as i64)
-    } else {
-        format!("{m:.2}").trim_end_matches('0').to_string()
-    }
 }
 
 /// Fill in a plan's seconds from the friendly fields. Pure, so it is tested without a database.
@@ -563,14 +495,13 @@ pub async fn save_plan(st: &AppState, tenant: &str, h: &HeaderMap, id: Option<Uu
     let active_seconds = if p.kind == "data" { None } else { active_seconds };
     let data_bytes = if p.kind == "time" { None } else { p.data_bytes };
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let speed_profile_id = resolve_profile(&mut tx, a.tenant, p.speed_profile_id, p.down_kbps, p.up_kbps).await?;
     let description = p.description.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(|d| d.chars().take(200).collect::<String>());
     let sql_vals = "name=$2, kind=$3::plan_kind, price_kobo=$4, active_seconds=$5, data_bytes=$6, valid_seconds=$7, activate_on_first_use=$8,
-                    device_limit=$9, swap_cooldown_s=$10, speed_profile_id=$11, fup_daily_bytes=$12, fup_speed_profile_id=$13, description=$14";
+                    device_limit=$9, swap_cooldown_s=$10, description=$11";
     let plan_id = match id {
         Some(id) => {
             let n = sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE plans SET {sql_vals} WHERE id = $1 AND NOT is_special"))).bind(id).bind(p.name.trim()).bind(&p.kind).bind(p.price_kobo).bind(active_seconds).bind(data_bytes)
-                .bind(valid_seconds).bind(p.activate_on_first_use).bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description)
+                .bind(valid_seconds).bind(p.activate_on_first_use).bind(p.device_limit).bind(p.swap_cooldown_s).bind(&description)
                 .execute(&mut *tx).await.map_err(plan_db_err)?;
             if n.rows_affected() == 0 {
                 return Err(AppError::NotFound);
@@ -578,18 +509,17 @@ pub async fn save_plan(st: &AppState, tenant: &str, h: &HeaderMap, id: Option<Uu
             id
         }
         None => sqlx::query_scalar(
-            "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, activate_on_first_use, device_limit, swap_cooldown_s, speed_profile_id, fup_daily_bytes, fup_speed_profile_id, description)
-             VALUES ($1, $2, $3::plan_kind, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id",
+            "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, activate_on_first_use, device_limit, swap_cooldown_s, description)
+             VALUES ($1, $2, $3::plan_kind, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id",
         )
         .bind(a.tenant).bind(p.name.trim()).bind(&p.kind).bind(p.price_kobo).bind(active_seconds).bind(data_bytes).bind(valid_seconds).bind(p.activate_on_first_use)
-        .bind(p.device_limit).bind(p.swap_cooldown_s).bind(speed_profile_id).bind(p.fup_daily_bytes).bind(p.fup_speed_profile_id).bind(&description)
+        .bind(p.device_limit).bind(p.swap_cooldown_s).bind(&description)
         .fetch_one(&mut *tx).await.map_err(plan_db_err)?,
     };
     // Engine validation: Internal here means the stored plan failed `Plan::validate`.
     load_plan(&mut tx, plan_id).await.map_err(|e| match e {
         AppError::Internal(m) => AppError::BadRequest(format!("this plan is not valid: {m}")),
-        // The joined speed profile is invisible (not this tenant's): treat as unknown.
-        AppError::NotFound => AppError::BadRequest("that speed profile does not exist".into()),
+        AppError::NotFound => AppError::BadRequest("that plan does not exist".into()),
         other => other,
     })?;
     audit(
@@ -609,9 +539,7 @@ pub async fn save_plan(st: &AppState, tenant: &str, h: &HeaderMap, id: Option<Uu
 fn plan_db_err(e: sqlx::Error) -> AppError {
     match &e {
         sqlx::Error::Database(d) if d.is_unique_violation() => AppError::BadRequest("a plan with that name already exists".into()),
-        sqlx::Error::Database(d) if d.is_check_violation() || d.is_foreign_key_violation() => {
-            AppError::BadRequest("the plan's numbers or speed profile are not valid".into())
-        }
+        sqlx::Error::Database(d) if d.is_check_violation() || d.is_foreign_key_violation() => AppError::BadRequest("the plan's numbers are not valid".into()),
         _ => e.into(),
     }
 }
@@ -626,58 +554,6 @@ pub async fn set_plan_active(st: &AppState, tenant: &str, h: &HeaderMap, id: Uui
     audit(&mut tx, a.tenant, "admin", Some(&a.actor()), "plan.toggled", Some(("plan", &id.to_string())), json!({ "active": active })).await?;
     tx.commit().await?;
     Ok(json!({ "ok": true }))
-}
-
-pub async fn list_profiles(st: &AppState, tenant: &str, h: &HeaderMap) -> Result<Value> {
-    let a = authenticate(st, tenant, h, Perm::PlansRead).await?;
-    let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let v = json_of(&mut tx, "SELECT id, name, down_kbps, up_kbps, burst_down_kbps, burst_up_kbps, burst_threshold_kbps, burst_time_s, priority FROM speed_profiles ORDER BY down_kbps").await?;
-    tx.commit().await?;
-    Ok(v)
-}
-
-#[derive(Debug, Deserialize)]
-pub struct ProfileIn {
-    pub name: String,
-    pub down_kbps: i32,
-    pub up_kbps: i32,
-    #[serde(default)]
-    pub burst_down_kbps: Option<i32>,
-    #[serde(default)]
-    pub burst_up_kbps: Option<i32>,
-    #[serde(default)]
-    pub burst_threshold_kbps: Option<i32>,
-    #[serde(default)]
-    pub burst_time_s: Option<i32>,
-    #[serde(default = "eight")]
-    pub priority: i16,
-}
-fn eight() -> i16 {
-    8
-}
-
-pub async fn create_profile(st: &AppState, tenant: &str, h: &HeaderMap, p: ProfileIn) -> Result<Value> {
-    let a = authenticate(st, tenant, h, Perm::PlansWrite).await?;
-    let mut tx = tenant_tx(&st.pool, a.tenant).await?;
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps, burst_down_kbps, burst_up_kbps, burst_threshold_kbps, burst_time_s, priority)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
-    )
-    .bind(a.tenant)
-    .bind(p.name.trim())
-    .bind(p.down_kbps)
-    .bind(p.up_kbps)
-    .bind(p.burst_down_kbps)
-    .bind(p.burst_up_kbps)
-    .bind(p.burst_threshold_kbps)
-    .bind(p.burst_time_s)
-    .bind(p.priority)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(plan_db_err)?;
-    audit(&mut tx, a.tenant, "admin", Some(&a.actor()), "speed_profile.created", Some(("speed_profile", &id.to_string())), json!({ "name": p.name })).await?;
-    tx.commit().await?;
-    Ok(json!({ "id": id }))
 }
 
 // ---------------------------------------------------------------------------
@@ -974,13 +850,6 @@ mod tests {
         e.active_seconds = Some(600);
         e.valid_seconds = Some(1200);
         assert_eq!(normalise_plan(&e).unwrap(), (Some(600), Some(1200)), "explicit seconds win");
-    }
-
-    #[test]
-    fn speeds_print_as_mbps() {
-        assert_eq!(trim_mbps(2000), "2");
-        assert_eq!(trim_mbps(1500), "1.5");
-        assert_eq!(DEFAULT_KBPS, 2000);
     }
 
     #[test]

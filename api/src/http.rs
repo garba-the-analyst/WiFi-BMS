@@ -102,7 +102,6 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/t/:tenant/admin/plans", get(a_plans).post(a_plan_create))
         .route("/v1/t/:tenant/admin/plans/:id", axum::routing::put(a_plan_update))
         .route("/v1/t/:tenant/admin/plans/:id/active", axum::routing::put(a_plan_active))
-        .route("/v1/t/:tenant/admin/speed-profiles", get(a_profiles).post(a_profile_create))
         .route("/v1/t/:tenant/admin/network", get(a_network))
         .route("/v1/t/:tenant/admin/node-tokens", post(a_token_create))
         .route("/v1/t/:tenant/admin/node-tokens/:id/revoke", post(a_token_revoke))
@@ -143,8 +142,6 @@ struct PlanView {
     data_bytes: Option<u64>,
     valid_seconds: u32,
     device_limit: u8,
-    down_kbps: u32,
-    up_kbps: u32,
 }
 
 async fn plans(State(st): State<AppState>, Path((tenant, site)): Path<(String, String)>) -> Result<Json<Vec<PlanView>>> {
@@ -173,8 +170,6 @@ async fn plans(State(st): State<AppState>, Path((tenant, site)): Path<(String, S
                 data_bytes: r.plan.data_bytes,
                 valid_seconds: r.plan.valid_seconds,
                 device_limit: r.plan.device_limit,
-                down_kbps: r.plan.speed.down_kbps,
-                up_kbps: r.plan.speed.up_kbps,
             })
             .collect(),
     ))
@@ -213,11 +208,7 @@ async fn captive(
 ) -> Result<([(axum::http::HeaderName, &'static str); 1], Json<CaptivePortal>)> {
     let tenant_id = tenant_id_by_slug(&st.pool, &tenant).await?;
     let mut tx = tenant_tx(&st.pool, tenant_id).await?;
-    sqlx::query("SELECT 1 FROM sites WHERE slug = $1 AND status = 'active'")
-        .bind(&site)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    sqlx::query("SELECT 1 FROM sites WHERE slug = $1 AND status = 'active'").bind(&site).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     tx.commit().await?;
     Ok((
         [(axum::http::header::CONTENT_TYPE, "application/captive+json")],
@@ -555,12 +546,6 @@ struct Active {
 }
 async fn a_plan_active(State(st): State<AppState>, Path((t, id)): Path<(String, Uuid)>, h: HeaderMap, Json(b): Json<Active>) -> J {
     Ok(Json(admin::set_plan_active(&st, &t, &h, id, b.active).await?))
-}
-async fn a_profiles(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap) -> J {
-    Ok(Json(admin::list_profiles(&st, &t, &h).await?))
-}
-async fn a_profile_create(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap, Json(b): Json<admin::ProfileIn>) -> J {
-    Ok(Json(admin::create_profile(&st, &t, &h, b).await?))
 }
 async fn a_network(State(st): State<AppState>, Path(t): Tenant, h: HeaderMap) -> J {
     Ok(Json(admin::network(&st, &t, &h).await?))

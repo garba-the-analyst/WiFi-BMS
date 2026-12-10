@@ -43,7 +43,6 @@
         <div class="kv"><span>Connected since</span><strong>{{ when(data.started_at) }}</strong></div>
         <div class="kv"><span>Time used</span><strong>{{ duration(data.session_active_seconds) }}</strong></div>
         <div class="kv"><span>Data used</span><strong>{{ bytes(data.session_bytes_in + data.session_bytes_out) }}</strong></div>
-        <div class="kv"><span>Speed</span><strong>{{ speed(data.down_kbps) }} down · {{ speed(data.up_kbps) }} up</strong></div>
         <div class="kv"><span>Devices allowed</span><strong>{{ data.device_limit }}</strong></div>
         <div v-if="data.ip" class="kv"><span>IP address</span><strong class="mono">{{ data.ip }}</strong></div>
         <div v-if="data.ssid" class="kv"><span>Wi-Fi</span><strong>{{ data.ssid }}</strong></div>
@@ -78,7 +77,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { portal, config } from '../api'
 import { hotspot, logoutLink } from '../hotspot'
-import { duration, bytes, speed, when } from '../format'
+import { duration, bytes, when } from '../format'
 import Notice from '../components/Notice.vue'
 
 const cfg = config()

@@ -57,8 +57,6 @@ pub struct AccountingReply {
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
-    pub rate_limit: Option<String>,
-    #[serde(default)]
     pub session_timeout_secs: Option<u32>,
 }
 
@@ -88,7 +86,10 @@ mod tests {
         let c: AccountingReply = serde_json::from_str(r#"{"action":"continue","reason":null,"rate_limit":"2000k/5000k","session_timeout_secs":3540}"#).unwrap();
         assert_eq!((c.action.as_str(), c.session_timeout_secs), ("continue", Some(3540)));
         let d: AccountingReply = serde_json::from_str(r#"{"action":"disconnect","reason":"idle"}"#).unwrap();
-        assert_eq!(d.rate_limit, None);
+        assert_eq!(d.session_timeout_secs, None);
+        // An older platform that still sends a rate limit parses fine; the field is ignored.
+        let old: AccountingReply = serde_json::from_str(r#"{"action":"continue","rate_limit":"2000k/5000k","session_timeout_secs":60}"#).unwrap();
+        assert_eq!(old.session_timeout_secs, Some(60));
     }
 
     #[test]

@@ -10,7 +10,7 @@
 //!                        └──── apply_usage ◀── accounting updates ◀┘
 //! ```
 //!
-//! * [`plan`]        what is sold (time, data or hybrid, devices, speed, fair use)
+//! * [`plan`]        what is sold (time, data or hybrid, and devices)
 //! * [`entitlement`] what a customer owns, and which one is used first
 //! * [`meter`]       turns 60-second accounting updates into charges and decisions
 //! * [`slots`]       device slots for single and multi-device plans
@@ -26,7 +26,7 @@ pub mod slots;
 
 pub use entitlement::{select_index, Entitlement, LimitError, SessionLimits, Status};
 pub use meter::{apply_usage, Action, DisconnectReason, Outcome, SessionState, UsageSample};
-pub use plan::{Burst, FairUse, Plan, PlanError, PlanKind, SpeedProfile};
+pub use plan::{Plan, PlanError, PlanKind};
 pub use slots::{BindError, BindOutcome, DeviceSlots, SwapError};
 
 /// Seconds since 1970-01-01 UTC.
@@ -40,8 +40,7 @@ pub const DAY_SECS: i64 = 86_400;
 pub const INTERIM_SECS: u32 = 60;
 
 /// The local calendar day number for `now`, given the site's offset from UTC.
-/// Nigeria is UTC+1, so `tz_offset_secs` is `3600`. Used to reset the
-/// fair-use counter at local midnight.
+/// Nigeria is UTC+1, so `tz_offset_secs` is `3600`.
 pub fn local_day(now: UnixSecs, tz_offset_secs: i32) -> i64 {
     (now + i64::from(tz_offset_secs)).div_euclid(DAY_SECS)
 }
