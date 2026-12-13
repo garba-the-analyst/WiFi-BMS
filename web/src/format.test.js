@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { naira, bytes, duration, plausiblePhone, safeHotspotLink, mixHex, isHexColour, planSummary, ago, roleLabel, signalQuality, kindLabel, bps } from './format'
+import { naira, bytes, duration, clock, plausiblePhone, safeHotspotLink, mixHex, isHexColour, planSummary, ago, roleLabel, signalQuality, kindLabel, bps } from './format'
 
 describe('format', () => {
   it('shows naira from kobo', () => {
@@ -17,6 +17,14 @@ describe('format', () => {
     expect(duration(5400)).toBe('1 h 30 min')
     expect(duration(172800)).toBe('2 days')
     expect(duration(45)).toBe('45 s')
+  })
+  it('formats ticking clocks', () => {
+    expect(clock(0)).toBe('0:00')
+    expect(clock(45)).toBe('0:45')
+    expect(clock(309)).toBe('5:09')
+    expect(clock(3600)).toBe('1:00:00')
+    expect(clock(3723)).toBe('1:02:03')
+    expect(clock(-5)).toBe('0:00')
   })
   it('checks phones loosely', () => {
     expect(plausiblePhone('0801 234 5678')).toBe(true)

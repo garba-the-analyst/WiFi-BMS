@@ -24,6 +24,15 @@ export function duration(s) {
   return s + ' s'
 }
 
+/** Seconds to a ticking clock: 45 -> "0:45", 309 -> "5:09", 3723 -> "1:02:03". */
+export function clock(s) {
+  s = Math.max(0, Math.floor(Number(s || 0)))
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60
+  const mm = h ? String(m).padStart(2, '0') : String(m)
+  const ss = String(sec).padStart(2, '0')
+  return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`
+}
+
 export function when(v) {
   if (!v) return '–'
   const d = typeof v === 'number' ? new Date(v * 1000) : new Date(v)
