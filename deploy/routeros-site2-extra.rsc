@@ -106,11 +106,11 @@
 #     stable while a device is rebooting.
 :if ([:len [/ip hotspot ip-binding find where mac-address="C0:3A:55:FD:A9:E8" and server="hotspot-remote"]] = 0) do={
   /ip hotspot ip-binding add server=hotspot-remote mac-address=C0:3A:55:FD:A9:E8 \
-    type=bypassed comment="CPE-A mac"
+    type=bypassed comment="CPE hub mac (A6:40)"
 }
 :if ([:len [/ip hotspot ip-binding find where mac-address="C0:3A:55:FD:A6:40" and server="hotspot-remote"]] = 0) do={
   /ip hotspot ip-binding add server=hotspot-remote mac-address=C0:3A:55:FD:A6:40 \
-    type=bypassed comment="CPE-B mac"
+    type=bypassed comment="CPE remote mac (A9:E8)"
 }
 :if ([:len [/ip hotspot ip-binding find where mac-address="60:83:E7:C8:4D:EA" and server="hotspot-remote"]] = 0) do={
   /ip hotspot ip-binding add server=hotspot-remote mac-address=60:83:E7:C8:4D:EA \
@@ -157,12 +157,12 @@
 }
 :if ([:len [/ip arp find where address="10.20.0.10" and dynamic=no]] = 0) do={
   /ip arp remove [find where address="10.20.0.10"]
-  /ip arp add address=10.20.0.10 mac-address=C0:3A:55:FD:A9:E8 interface=ether3 \
+  /ip arp add address=10.20.0.10 mac-address=C0:3A:55:FD:A6:40 interface=ether3 \
     comment="CPE-A"
 }
 :if ([:len [/ip arp find where address="10.20.0.11" and dynamic=no]] = 0) do={
   /ip arp remove [find where address="10.20.0.11"]
-  /ip arp add address=10.20.0.11 mac-address=C0:3A:55:FD:A6:40 interface=ether3 \
+  /ip arp add address=10.20.0.11 mac-address=C0:3A:55:FD:A9:E8 interface=ether3 \
     comment="CPE-B"
 }
 

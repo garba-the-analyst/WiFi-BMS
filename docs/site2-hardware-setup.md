@@ -61,6 +61,14 @@ Write the real values on paper and label every cable.
 | EAP225 #2 | `192.168.88.22` | `192.168.88.1` | same SSID, VLAN 10 |
 | CPE510 hub | `10.20.0.10` | `10.20.0.1` | AP mode |
 | CPE510 remote | `10.20.0.11` | `10.20.0.1` | Client mode |
+
+> **Units swapped (2026-12-13):** the unit mounted at the hub is the one formerly
+> configured as the remote (`C0:3A:55:FD:A6:40`); it has been reconfigured in place as
+> the hub — AP mode, SSID `w2l-link-2`, channel 36, IP `10.20.0.10`. The other unit
+> (`C0:3A:55:FD:A9:E8`) becomes the remote client (`10.20.0.11`) when it is connected.
+> The router's static ARP for `10.20.0.10` already points at `…A6:40`; the `10.20.0.11`
+> static ARP was removed and must be re-added for `…A9:E8` at that point. Roles and IPs
+> above are unchanged — only which physical box fills each role swapped.
 | Archer C60 | `10.20.0.2` | `10.20.0.1` | AP mode, DHCP off |
 | CPE link SSID | `w2l-link-2` | — | WPA2-PSK, 5 GHz, hidden optional |
 | Client SSID | `Waste2Light AccessPoint` | — | open; the hotspot does the login |
