@@ -127,8 +127,10 @@ pub enum WebhookAction {
     Ignore { event: String },
     /// The provider says our `reference` was paid. The notification is signed,
     /// so it is authentic; the caller still checks amount and currency against
-    /// the order before granting anything.
-    Paid { reference: String, charge_id: Option<String>, amount: Option<String>, currency: Option<String> },
+    /// the order before granting anything. `session_id` is the provider's checkout
+    /// id, for notifications that carry it but not our reference (Bachs can omit
+    /// `data.reference`).
+    Paid { reference: String, charge_id: Option<String>, amount: Option<String>, currency: Option<String>, session_id: Option<String> },
 }
 
 /// Extra identifiers that help a provider find the payment when verifying.
@@ -164,6 +166,12 @@ pub trait Gateway: Send + Sync {
     /// say so here; callers only ask providers for which `gateways::supports_transfer` is true.
     async fn open_transfer(&self, _req: InitializeRequest<'_>) -> Result<TransferAccount> {
         Err(gw("this gateway cannot show a transfer account"))
+    }
+    /// Open a hosted checkout restricted to bank transfer. The customer leaves our page and pays into a
+    /// one-off account number there (Bachs `NGN_BANK_TRANSFER` corridor), unlike `open_transfer` where the
+    /// account is shown on our own page. Used only when no provider can show an account inline.
+    async fn open_transfer_checkout(&self, _req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        Err(gw("this gateway has no bank-transfer checkout"))
     }
     /// A cheap authenticated call that proves the keys work. Returns a short note for the admin screen.
     async fn check(&self, _secret: &str) -> Result<String> {

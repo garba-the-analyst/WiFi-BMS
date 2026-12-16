@@ -122,11 +122,31 @@ fn now_ms() -> i64 {
 /// How often the exact link counters are reported.
 const WAN_EVERY: Duration = Duration::from_secs(15);
 
+/// How long one counter read may take. The router's www-ssl shares a 600 MHz CPU with the
+/// hotspot and occasionally answers a read in 2-2.5 s; at 1.5 s that looked like a failure
+/// every 30 s. Four seconds rides out the stalls while still giving up on a dead connection.
+const READ_TIMEOUT: Duration = Duration::from_secs(4);
+
+/// One REST read of the WAN counters. Kept separate so a failed read can be retried.
+async fn read_counters(client: &reqwest::Client, url: &str, iface: &str, user: &str, pass: &str) -> Result<Value, String> {
+    let resp = client
+        .get(url)
+        .query(&[("name", iface), (".proplist", "name,rx-byte,tx-byte")])
+        .basic_auth(user, Some(pass))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("router answered {}", resp.status()));
+    }
+    resp.json::<Value>().await.map_err(|e| e.to_string())
+}
+
 pub async fn run(central: Arc<dyn Central>, target: RouterOsTarget) {
     let iface = target.live_interface.clone().unwrap_or_else(|| "ether1".into());
     // One keep-alive connection reused for every poll (a new TLS handshake twice a second would load the router).
     // The router's certificate is self-signed and is only reached on the site's private network.
-    let Ok(client) = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(Duration::from_millis(1500)).pool_max_idle_per_host(1).build() else {
+    let Ok(client) = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(READ_TIMEOUT).pool_max_idle_per_host(1).build() else {
         tracing::error!("live speed: could not build the HTTP client");
         return;
     };
@@ -174,20 +194,12 @@ pub async fn run(central: Arc<dyn Central>, target: RouterOsTarget) {
     let mut warned = false;
     loop {
         let started = Instant::now();
-        let answer = async {
-            let resp = client
-                .get(&url)
-                .query(&[("name", iface.as_str()), (".proplist", "name,rx-byte,tx-byte")])
-                .basic_auth(&target.user, Some(&target.pass))
-                .send()
-                .await
-                .map_err(|e| e.to_string())?;
-            if !resp.status().is_success() {
-                return Err(format!("router answered {}", resp.status()));
-            }
-            resp.json::<Value>().await.map_err(|e| e.to_string())
-        }
-        .await;
+        // One retry: a timed-out connection is discarded by the pool, so the retry goes out
+        // on a fresh one. It costs nothing when the first read worked.
+        let answer = match read_counters(&client, &url, &iface, &target.user, &target.pass).await {
+            Err(_) => read_counters(&client, &url, &iface, &target.user, &target.pass).await,
+            ok => ok,
+        };
         let read_at = Instant::now();
         match answer.map(|a| parse_interface(&a, &iface)) {
             Ok(Some(c)) => {

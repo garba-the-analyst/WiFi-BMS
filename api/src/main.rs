@@ -87,7 +87,7 @@ async fn main() {
             std::process::exit(2);
         };
         match platform_api::tenants::create_tenant(&state.pool, slug, name, site, site_name).await {
-            Ok(id) => println!("created {slug} ({id}) with site {site} and the default 2 Mbps speed profile. Next: create-admin {slug} <email> system_admin"),
+            Ok(id) => println!("created {slug} ({id}) with site {site}. Next: create-admin {slug} <email> system_admin"),
             Err(e) => {
                 eprintln!("could not create tenant: {e}");
                 std::process::exit(1);

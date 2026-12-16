@@ -77,6 +77,13 @@ impl Gateway for Fake {
         let i = self.initialize(req).await?;
         Ok(OpenedPayment { authorization_url: i.authorization_url, gateway_ref: if p == "bachs" { Some(format!("chk_{reference}")) } else { None } })
     }
+    async fn open_transfer_checkout(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        let p = provider_of(req.secret);
+        if self.down.lock().unwrap().contains(&p) {
+            return Err(AppError::Gateway(format!("{p} is down")));
+        }
+        Ok(OpenedPayment { authorization_url: format!("https://{p}.test/transfer/{}", req.reference), gateway_ref: Some(format!("chk_{}", req.reference)) })
+    }
     async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
         let p = provider_of(req.secret);
         if self.down.lock().unwrap().contains(&p) {
@@ -128,17 +135,11 @@ async fn world(with_bachs: bool) -> Option<World> {
     let slug = format!("g-{}", &Uuid::new_v4().simple().to_string()[..10]);
     let tenant: Uuid = sqlx::query_scalar("INSERT INTO tenants (name, slug) VALUES ($1, $1) RETURNING id").bind(&slug).fetch_one(&admin).await.unwrap();
     sqlx::query("INSERT INTO sites (tenant_id, name, slug) VALUES ($1, 'Site 1', 'site-1')").bind(tenant).execute(&admin).await.unwrap();
-    let profile: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Std', 5000, 2000) RETURNING id")
-        .bind(tenant)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
     let plan_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id, device_limit, swap_cooldown_s)
-         VALUES ($1, 'Daily', 'time', 50000, 86400, 86400, $2, 1, 86400) RETURNING id",
+        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, device_limit, swap_cooldown_s)
+         VALUES ($1, 'Daily', 'time', 50000, 86400, 86400, 1, 86400) RETURNING id",
     )
     .bind(tenant)
-    .bind(profile)
     .fetch_one(&admin)
     .await
     .unwrap();
@@ -162,7 +163,13 @@ async fn world(with_bachs: bool) -> Option<World> {
         pool: app,
         gateway: fake.clone(),
         master_key: key.clone(),
-        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config {
+            hotspot_login_url: "http://10.10.0.1/login".into(),
+            public_base_url: "https://wifi.test".into(),
+            fallback_email_domain: "guest.test".into(),
+            trust_proxy: false,
+            require_2fa: false,
+        },
         limiter: Arc::new(platform_api::auth::RateLimiter::new()),
         sms: Arc::new(platform_api::sms::LogSms),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),
@@ -584,4 +591,23 @@ async fn only_the_system_admin_and_ceo_can_see_or_change_payment_gateways() {
     let (_, v) = w.call("POST", "/admin/login", None, Some(json!({ "email": "ceo@x.test", "password": "correct horse 42" }))).await;
     let t = v["token"].as_str().unwrap().to_string();
     assert_eq!(w.call("GET", "/admin/gateways", Some(&t), None).await.0, StatusCode::OK, "the CEO can");
+}
+
+#[tokio::test]
+async fn with_only_bachs_the_transfer_button_uses_its_bank_transfer_checkout() {
+    let Some(w) = world(true).await else { return };
+    // Paystack off: no provider can show an account on our own page.
+    sqlx::query("INSERT INTO tenant_gateways (tenant_id, provider, enabled, priority) VALUES ($1, 'paystack', false, 1)")
+        .bind(w.tenant)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+
+    let (s, v) = w.call("POST", "/orders", None, Some(json!({ "site": "site-1", "plan_id": w.plan_id, "phone": "08031112222", "method": "transfer" }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let reference = v["reference"].as_str().unwrap().to_string();
+    assert!(v["authorization_url"].as_str().unwrap().starts_with("https://bachs.test/transfer/"), "sent to Bachs bank-transfer checkout: {v}");
+    assert!(v.get("transfer").is_none(), "no inline account from Bachs: {v}");
+    assert_eq!(w.scalar_text("SELECT gateway FROM orders WHERE reference = $1", &reference).await.as_deref(), Some("bachs"));
+    assert_eq!(w.scalar_text("SELECT pay_method FROM orders WHERE reference = $1", &reference).await.as_deref(), Some("transfer"));
 }

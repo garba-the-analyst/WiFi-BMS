@@ -30,7 +30,8 @@
 
         <div v-if="data.remaining_active_seconds != null">
           <span class="muted small">Time left</span>
-          <div class="balance">{{ duration(data.remaining_active_seconds) }}</div>
+          <div class="balance">{{ clock(timeLeft) }}</div>
+          <span class="muted small">{{ duration(timeLeft) }} of online time left</span>
         </div>
         <div v-if="data.remaining_bytes != null">
           <span class="muted small">Data left</span>
@@ -41,9 +42,10 @@
       <div class="card stack">
         <h2>This session</h2>
         <div class="kv"><span>Connected since</span><strong>{{ when(data.started_at) }}</strong></div>
-        <div class="kv"><span>Time used</span><strong>{{ duration(data.session_active_seconds) }}</strong></div>
-        <div class="kv"><span>Data used</span><strong>{{ bytes(data.session_bytes_in + data.session_bytes_out) }}</strong></div>
-        <div class="kv"><span>Speed</span><strong>{{ speed(data.down_kbps) }} down · {{ speed(data.up_kbps) }} up</strong></div>
+        <div class="kv"><span>Time used this session</span><strong>{{ clock(sessionSeconds) }}</strong></div>
+        <div class="kv"><span>Data used this session</span><strong>{{ bytes(data.session_bytes_in + data.session_bytes_out) }}</strong></div>
+        <div class="kv"><span>Downloaded</span><strong>{{ bytes(data.session_bytes_out) }}</strong></div>
+        <div class="kv"><span>Uploaded</span><strong>{{ bytes(data.session_bytes_in) }}</strong></div>
         <div class="kv"><span>Devices allowed</span><strong>{{ data.device_limit }}</strong></div>
         <div v-if="data.ip" class="kv"><span>IP address</span><strong class="mono">{{ data.ip }}</strong></div>
         <div v-if="data.ssid" class="kv"><span>Wi-Fi</span><strong>{{ data.ssid }}</strong></div>
@@ -63,7 +65,7 @@
         <a v-if="logout" class="btn ghost grow" :href="logout">Disconnect</a>
       </div>
       <a v-if="continueUrl" class="btn ghost block" :href="continueUrl" rel="noopener" style="margin-top:10px">Continue to the page you wanted</a>
-      <p class="muted small" style="text-align:center;margin-top:14px">Updated automatically. Time only counts while you are using the internet.</p>
+      <p class="muted small" style="text-align:center;margin-top:14px">Live timer — the counters update every few seconds. Time only counts while you are using the internet.</p>
     </template>
 
     <template v-else>
@@ -78,7 +80,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { portal, config } from '../api'
 import { hotspot, logoutLink } from '../hotspot'
-import { duration, bytes, speed, when } from '../format'
+import { duration, bytes, clock, when } from '../format'
 import Notice from '../components/Notice.vue'
 
 const cfg = config()
@@ -87,6 +89,24 @@ const data = ref(null)
 const loading = ref(true)
 const error = ref('')
 let timer = null
+let ticker = null
+
+// Live timer: the server is asked every few seconds, and between answers the
+// clock ticks locally so the customer watches time/data move in real time.
+// Each poll re-bases the ticking values, so drift can never accumulate.
+const fetchedAt = ref(Date.now())
+const nowTick = ref(Date.now())
+const elapsed = computed(() => Math.max(0, Math.floor((nowTick.value - fetchedAt.value) / 1000)))
+const timeLeft = computed(() => {
+  const d = data.value
+  if (!d || d.remaining_active_seconds == null) return 0
+  return Math.max(0, d.remaining_active_seconds - (d.online ? elapsed.value : 0))
+})
+const sessionSeconds = computed(() => {
+  const d = data.value
+  if (!d) return 0
+  return d.session_active_seconds + (d.online ? elapsed.value : 0)
+})
 
 // The router's post-login redirect carries the ticket id and MAC. A saved copy
 // lets the customer come back to this page later without the hotspot URL.
@@ -129,6 +149,7 @@ async function load() {
   if (!s) { loading.value = false; return }
   try {
     data.value = await portal.usage(s.site || cfg.site, s.username, s.mac)
+    fetchedAt.value = Date.now()
     error.value = ''
   } catch (e) {
     if (e.status === 404) error.value = 'We could not find an active session for this device. If you just connected, wait a moment and reload.'
@@ -140,7 +161,8 @@ async function load() {
 
 onMounted(() => {
   load()
-  timer = setInterval(load, 15000)
+  ticker = setInterval(() => { nowTick.value = Date.now() }, 250)
+  timer = setInterval(load, 5000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { clearInterval(timer); clearInterval(ticker) })
 </script>

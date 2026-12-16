@@ -8,7 +8,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use entitlement::{FairUse, Plan, PlanKind, SpeedProfile};
+use entitlement::{Plan, PlanKind};
 use http_body_util::BodyExt;
 use platform_api::auth::{sha256_hex, RateLimiter};
 use platform_api::error::{AppError, Result};
@@ -48,10 +48,6 @@ struct World {
     code_n: std::sync::atomic::AtomicU32,
 }
 
-fn speed(down: u32, up: u32) -> SpeedProfile {
-    SpeedProfile { down_kbps: down, up_kbps: up, burst: None, priority: 8 }
-}
-
 fn plan(kind: PlanKind, secs: Option<u32>, bytes: Option<u64>) -> Plan {
     Plan {
         kind,
@@ -62,10 +58,8 @@ fn plan(kind: PlanKind, secs: Option<u32>, bytes: Option<u64>) -> Plan {
         unused_expiry_seconds: 90 * 86_400,
         device_limit: 1,
         swap_cooldown_secs: 86_400,
-        speed: speed(5000, 2000),
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
-        fair_use: None,
     }
 }
 
@@ -83,16 +77,10 @@ async fn world() -> Option<World> {
         .fetch_one(&admin)
         .await
         .unwrap();
-    let profile: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Std', 5000, 2000) RETURNING id")
-        .bind(tenant)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
     let plan_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id) VALUES ($1, 'Hourly', 'time', 10000, 3600, 86400, $2) RETURNING id",
+        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds) VALUES ($1, 'Hourly', 'time', 10000, 3600, 86400) RETURNING id",
     )
     .bind(tenant)
-    .bind(profile)
     .fetch_one(&admin)
     .await
     .unwrap();
@@ -108,7 +96,13 @@ async fn world() -> Option<World> {
         pool: app,
         gateway: Arc::new(NoGateway),
         master_key: MasterKey::from_hex(&"00".repeat(32)).unwrap(),
-        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa: false },
+        config: Config {
+            hotspot_login_url: "http://10.10.0.1/login".into(),
+            public_base_url: "https://wifi.test".into(),
+            fallback_email_domain: "guest.test".into(),
+            trust_proxy: false,
+            require_2fa: false,
+        },
         limiter: Arc::new(RateLimiter::new()),
         sms: Arc::new(platform_api::sms::LogSms),
         mailer: Arc::new(platform_api::mail::MemoryMailer::default()),
@@ -246,7 +240,7 @@ async fn a_guest_connects_and_active_minutes_are_charged() {
     assert_eq!(w.acct("start", "S1", &user, MAC1, 0, 0, 0, json!({})).await["action"], "continue");
     let r = w.acct("interim", "S1", &user, MAC1, ACTIVE / 2, ACTIVE / 2, 60, json!({})).await;
     assert_eq!(r["action"], "continue");
-    assert_eq!(r["rate_limit"], "2000k/5000k", "upload/download order for MikroTik");
+    assert!(r.get("rate_limit").is_none(), "no bandwidth ceiling is ever sent: {r}");
     assert_eq!(r["session_timeout_secs"], 3540);
     assert_eq!(w.ent(ent_id).await.1, Some(3540), "one active minute charged");
 
@@ -395,18 +389,16 @@ async fn hotspot_sharing_signals_cut_a_session_but_one_signal_does_not() {
 }
 
 #[tokio::test]
-async fn fair_use_slows_the_session_after_the_daily_cap() {
+async fn heavy_use_never_slows_a_session() {
     let Some(w) = world().await else { return };
-    let mut p = plan(PlanKind::Time, Some(86_400), None);
-    p.fair_use = Some(FairUse { daily_bytes: 100_000, throttled: speed(500, 250) });
-    let code = w.buy(&p).await;
+    let code = w.buy(&plan(PlanKind::Time, Some(86_400), None)).await;
     let (user, _) = w.online(&code, MAC1).await;
     w.acct("start", "S6", &user, MAC1, 0, 0, 0, json!({})).await;
     let before = w.acct("interim", "S6", &user, MAC1, 30_000, 0, 60, json!({})).await;
-    assert_eq!(before["rate_limit"], "2000k/5000k");
-    let after = w.acct("interim", "S6", &user, MAC1, 150_000, 0, 120, json!({})).await;
+    assert!(before.get("rate_limit").is_none(), "no rate before: {before}");
+    let after = w.acct("interim", "S6", &user, MAC1, 150_000_000, 0, 120, json!({})).await;
     assert_eq!(after["action"], "continue");
-    assert_eq!(after["rate_limit"], "250k/500k", "slowed, not cut off");
+    assert!(after.get("rate_limit").is_none(), "no rate after heavy use either: {after}");
 }
 
 #[tokio::test]

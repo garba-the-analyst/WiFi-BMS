@@ -218,7 +218,7 @@ impl Gateway for FlutterwaveHttp {
         let reference = d["tx_ref"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| AppError::BadRequest("event has no tx_ref".into()))?;
         let amount = d["amount"].as_str().map(str::to_string).or_else(|| d["amount"].as_number().map(|n| n.to_string()));
         let currency = d["currency"].as_str().map(str::to_string);
-        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: id_text(&d["id"]), amount, currency })
+        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: id_text(&d["id"]), amount, currency, session_id: None })
     }
 }
 
@@ -241,7 +241,7 @@ mod tests {
     fn a_notification_with_the_right_hash_is_accepted() {
         let g = FlutterwaveHttp::new();
         let a = g.parse_webhook(CREDS, &headers("my-long-random-hash"), PAID.as_bytes()).unwrap();
-        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("1163068".into()), amount: Some("500".into()), currency: Some("NGN".into()) });
+        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("1163068".into()), amount: Some("500".into()), currency: Some("NGN".into()), session_id: None });
     }
 
     #[test]

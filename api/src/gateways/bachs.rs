@@ -18,11 +18,23 @@
 //!   `data.status` is uppercase: `SUCCEEDED`, `ACCEPTED` (accepted on other terms) or `OVERPAID`.
 //!   `data.reference` is the reference we supplied; `data.charge_id` identifies the charge.
 //! * Refund: `POST /v1/refunds` with `charge_id`, `reference`, optional `amount` (decimal string). One refund per payment.
-//! * Verify: `GET /v1/payments/{charge_id}` returns 404 for checkout IDs (they are checkout IDs, not charge IDs).
-//!   Verify instead with `GET /v1/checkout-sessions?reference={order_reference}`, which returns the session's
-//!   `checkout_id`, `status`, `amount`, `currency`, `reference` and `completed_at`. Fulfilment builds a
-//!   `VerifiedTransaction` from the signed webhook data directly, so the verify call is only a safety net for
-//!   `check_order` when a webhook was lost. Confirmed working against the live API.
+//! * Bank transfer: a checkout restricted with `payment_method_types: ["NGN_BANK_TRANSFER"]` shows the customer a
+//!   one-off account number (valid 30 minutes) on the hosted page, fixed to our amount and carrying our
+//!   `reference`. (The permanent virtual account is NOT used: one number for the whole business, no order tied
+//!   to it, and deposits would have to be matched by guesswork.)
+//!
+//! Verify: `GET /v1/payments/{charge_id}` ("Retrieve a payment") returns the payment object:
+//!   `payment_id`, `reference`, `checkout_id`, lowercase `status`, decimal-string `amount` /
+//!   `amount_paid`, `currency`, and `fees: {amount, currency}`. Errors are `{detail, error_code}`.
+//!   It fails CLOSED: any answer we cannot match to our order (reference or checkout id, status,
+//!   currency, amount) is an error and nothing is fulfilled.
+//!   `GET /v1/checkout-sessions?reference={order_reference}` is the fallback when no charge id exists.
+//! * Webhooks: `collection.succeeded` is the money signal, and `checkout.completed` (`payment_status:
+//!   "paid"`, with the charge nested in `data.charge`) means the same thing and may arrive first; we
+//!   act on either. `data.reference` is only present "when available", so a notification that carries
+//!   `checkout_id` but no reference is matched to the order by that checkout id instead.
+//!   Fulfilment builds a `VerifiedTransaction` from the signed webhook data directly, so the verify
+//!   call is only a safety net for `check_order` when a webhook was lost. Confirmed working against the live API.
 
 use async_trait::async_trait;
 use hmac::{Hmac, Mac};
@@ -58,6 +70,19 @@ impl BachsHttp {
             None => "https://api.bachs.io".into(),
         }
     }
+
+    async fn open_checkout(&self, req: InitializeRequest<'_>, bank_only: bool) -> Result<OpenedPayment> {
+        let key = api_key(req.secret)?;
+        let body = checkout_body(&req, bank_only);
+        let resp = self.client.post(format!("{}/v1/checkout-sessions", self.base(&key))).bearer_auth(&key).json(&body).send().await.map_err(gw)?;
+        let status = resp.status();
+        let v: Value = resp.json().await.map_err(gw)?;
+        if !status.is_success() {
+            return Err(gw(format!("bachs rejected the checkout ({status}): {}", err_detail(&v))));
+        }
+        let url = v["checkout_url"].as_str().ok_or_else(|| gw("bachs answered without a checkout_url"))?;
+        Ok(OpenedPayment { authorization_url: url.to_string(), gateway_ref: v["checkout_id"].as_str().map(str::to_string) })
+    }
 }
 
 fn client() -> reqwest::Client {
@@ -68,6 +93,17 @@ impl Default for BachsHttp {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Bachs errors are `{detail, error_code}`; older shapes are tolerated for the message only.
+fn err_detail(v: &Value) -> String {
+    v["detail"]
+        .as_str()
+        .or_else(|| v["message"].as_str())
+        .or_else(|| v["error"]["detail"].as_str())
+        .or_else(|| v["error"]["message"].as_str())
+        .unwrap_or("no reason given")
+        .to_string()
 }
 
 fn api_key(creds: &str) -> Result<String> {
@@ -124,10 +160,31 @@ pub fn signature_is_valid(secret: &str, header: &str, body: &[u8], now: i64) -> 
     sigs.iter().fold(false, |ok, s| ok | ct_eq(s.to_ascii_lowercase().as_bytes(), expected.as_bytes()))
 }
 
+/// The same check via the plain headers: `X-Bachs-Timestamp` + `X-Bachs-Signature`.
+/// Both header styles carry the same digest and Bachs sends both; either may verify.
+pub fn signature_v1_is_valid(secret: &str, timestamp: &str, signature: &str, body: &[u8], now: i64) -> bool {
+    let Ok(mut ts) = timestamp.trim().parse::<i64>() else { return false };
+    if ts > 10_000_000_000 {
+        ts /= 1000; // milliseconds
+    }
+    if (now - ts).abs() > TOLERANCE_SECS {
+        return false;
+    }
+    let expected = sign(secret, ts, body);
+    ct_eq(signature.trim().to_ascii_lowercase().as_bytes(), expected.as_bytes())
+}
+
 /// Turn a retrieved payment into our type. `reference` and `session_id` are OUR values for the order;
 /// the answer must be provably about this order. Public so tests can feed it samples.
 pub fn parse_payment(v: &Value, reference: &str, session_id: Option<&str>) -> Result<VerifiedTransaction> {
-    let id = v["charge_id"].as_str().or_else(|| v["id"].as_str()).or_else(|| v["checkout_id"].as_str()).filter(|s| !s.is_empty()).ok_or_else(|| gw("payment answer has no charge id"))?.to_string();
+    // The retrieve-payment object names it `payment_id`; webhook-shaped answers use `charge_id`.
+    let id = v["charge_id"]
+        .as_str()
+        .or_else(|| v["payment_id"].as_str())
+        .or_else(|| v["id"].as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| gw("payment answer has no charge id"))?
+        .to_string();
     let status = match v["status"].as_str().ok_or_else(|| gw("payment answer has no status"))?.to_ascii_lowercase().as_str() {
         // Bachs' own guidance: fulfil on succeeded, accepted or overpaid. fulfil.rs still compares the amount.
         "succeeded" | "accepted" | "overpaid" => "success".to_string(),
@@ -139,18 +196,36 @@ pub fn parse_payment(v: &Value, reference: &str, session_id: Option<&str>) -> Re
         (None, Some(c), Some(s)) if c == s => reference.to_string(),
         _ => return Err(gw("payment answer cannot be tied to our order")),
     };
-    let amount = v["amount"].as_str().ok_or_else(|| gw("payment answer has no amount"))?;
-    let fee = v["processing_fee"].as_str().and_then(|f| decimal_to_kobo(f).ok()).unwrap_or(0);
-    Ok(VerifiedTransaction {
-        id,
-        reference: bound_ref,
-        status,
-        amount_kobo: decimal_to_kobo(amount)?,
-        currency: v["currency"].as_str().ok_or_else(|| gw("payment answer has no currency"))?.to_string(),
-        channel: v["payment_method_details"]["type"].as_str().map(str::to_string),
-        fees_kobo: fee,
-        raw: v.clone(),
-    })
+    let currency = v["currency"].as_str().ok_or_else(|| gw("payment answer has no currency"))?.to_string();
+    // Money actually received wins over money requested ("started" is how an underpayment shows up).
+    let amount = v["amount_paid"].as_str().filter(|s| !s.is_empty()).or_else(|| v["amount"].as_str()).ok_or_else(|| gw("payment answer has no amount"))?;
+    // The fee arrives as fees:{amount,currency} on the payment object (processing_fee on webhooks).
+    let fee = match (v["fees"]["amount"].as_str(), v["fees"]["currency"].as_str()) {
+        (Some(f), Some(c)) if c == currency => decimal_to_kobo(f).unwrap_or(0),
+        _ => v["processing_fee"].as_str().and_then(|f| decimal_to_kobo(f).ok()).unwrap_or(0),
+    };
+    let channel = v["payment_method_details"]["type"].as_str().or_else(|| v["payment_method"].as_str()).or_else(|| v["channel"].as_str()).map(str::to_string);
+    Ok(VerifiedTransaction { id, reference: bound_ref, status, amount_kobo: decimal_to_kobo(amount)?, currency, channel, fees_kobo: fee, raw: v.clone() })
+}
+
+/// The checkout-session request body. `bank_only` restricts the hosted page to the NGN bank-transfer
+/// corridor, so the customer is shown a one-off account number for exactly this order.
+fn checkout_body(req: &InitializeRequest<'_>, bank_only: bool) -> Value {
+    let mut body = json!({
+        "pricing": { "currency": req.currency, "amount": kobo_to_decimal(req.amount_kobo) },
+        "customer": { "email": req.email },
+        "reference": req.reference,
+        "metadata": flat_metadata(&req.metadata),
+        "expires_in_minutes": 60,
+    });
+    if bank_only {
+        body["payment_method_types"] = json!(["NGN_BANK_TRANSFER"]);
+    }
+    if let Some(cb) = req.callback_url {
+        body["success_url"] = cb.into();
+        body["cancel_url"] = cb.into();
+    }
+    body
 }
 
 #[async_trait]
@@ -161,36 +236,19 @@ impl Gateway for BachsHttp {
     }
 
     async fn open_payment(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
-        let key = api_key(req.secret)?;
-        let mut body = json!({
-            "pricing": { "currency": req.currency, "amount": kobo_to_decimal(req.amount_kobo) },
-            "customer": { "email": req.email },
-            "reference": req.reference,
-            "metadata": flat_metadata(&req.metadata),
-            "expires_in_minutes": 60,
-        });
-        if let Some(cb) = req.callback_url {
-            body["success_url"] = cb.into();
-            body["cancel_url"] = cb.into();
-        }
-        let resp = self.client.post(format!("{}/v1/checkout-sessions", self.base(&key))).bearer_auth(&key).json(&body).send().await.map_err(gw)?;
-        let status = resp.status();
-        let v: Value = resp.json().await.map_err(gw)?;
-        if !status.is_success() {
-            return Err(gw(format!(
-                "bachs rejected the checkout ({status}): {}",
-                v["message"].as_str().or(v["error"]["message"].as_str()).unwrap_or("no reason given")
-            )));
-        }
-        let url = v["checkout_url"].as_str().ok_or_else(|| gw("bachs answered without a checkout_url"))?;
-        Ok(OpenedPayment { authorization_url: url.to_string(), gateway_ref: v["checkout_id"].as_str().map(str::to_string) })
+        self.open_checkout(req, false).await
+    }
+
+    async fn open_transfer_checkout(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        // Bank transfer only: the hosted page shows a one-off NGN account number for this order.
+        self.open_checkout(req, true).await
     }
 
     async fn check(&self, secret: &str) -> Result<String> {
         let key = api_key(secret)?;
         // Only the key is tested (an unauthenticated call is refused with 401/403). The webhook secret can only be
         // proven by Bachs' "send test event" button, which must reach this server's webhook URL.
-        let resp = self.client.get(format!("{}/v1/checkout-sessions", self.base(&key))).query(&[("limit", "1")]).bearer_auth(&key).send().await.map_err(gw)?;
+        let resp = self.client.get(format!("{}/v1/payments", self.base(&key))).query(&[("limit", "1")]).bearer_auth(&key).send().await.map_err(gw)?;
         match resp.status().as_u16() {
             401 | 403 => Err(gw("Bachs rejected the API key")),
             c if c >= 500 => Err(gw(format!("Bachs answered {c}"))),
@@ -218,7 +276,7 @@ impl Gateway for BachsHttp {
             let status = resp.status();
             let v: Value = resp.json().await.map_err(gw)?;
             if !status.is_success() {
-                return Err(gw(format!("bachs verify failed ({status})")));
+                return Err(gw(format!("bachs verify failed ({status}): {}", err_detail(&v))));
             }
             return parse_payment(&v, reference, hint.session_id.as_deref());
         }
@@ -234,7 +292,7 @@ impl Gateway for BachsHttp {
         let status = resp.status();
         let v: Value = resp.json().await.map_err(gw)?;
         if !status.is_success() {
-            return Err(gw(format!("bachs verify failed ({status})")));
+            return Err(gw(format!("bachs verify failed ({status}): {}", err_detail(&v))));
         }
         let items = v["items"].as_array().ok_or_else(|| gw("bachs checkout list has no items"))?;
         let session = items.iter().find(|s| {
@@ -258,7 +316,7 @@ impl Gateway for BachsHttp {
         let status = resp.status();
         let v: Value = resp.json().await.map_err(gw)?;
         if !status.is_success() {
-            return Err(gw(format!("bachs refund rejected ({status}): {}", v["message"].as_str().unwrap_or("no reason given"))));
+            return Err(gw(format!("bachs refund rejected ({status}): {}", err_detail(&v))));
         }
         Ok(RefundResult {
             provider_ref: v["refund_id"].as_str().unwrap_or(charge_id).to_string(),
@@ -269,27 +327,46 @@ impl Gateway for BachsHttp {
     fn parse_webhook(&self, secret: &str, headers: &axum::http::HeaderMap, body: &[u8]) -> Result<WebhookAction> {
         let creds = creds_fields(secret, "bachs", &["webhook_secret"])?;
         let wh = creds["webhook_secret"].as_str().unwrap_or_default();
-        let header = headers.get("x-bachs-signature-v2").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if !signature_is_valid(wh, header, body, now_unix()) {
+        let now = now_unix();
+        let v2 = headers.get("x-bachs-signature-v2").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let ts = headers.get("x-bachs-timestamp").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let v1 = headers.get("x-bachs-signature").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !signature_is_valid(wh, v2, body, now) && !signature_v1_is_valid(wh, ts, v1, body, now) {
             return Err(AppError::Unauthorised);
         }
         let v: Value = serde_json::from_slice(body).map_err(|_| AppError::BadRequest("webhook body is not valid".into()))?;
         let event = v["type"].as_str().unwrap_or("").to_string();
         let d = &v["data"];
-        // checkout.completed also arrives; either may come first, so we fulfil from collection.succeeded only.
-        if event != "collection.succeeded" || !matches!(d["status"].as_str(), Some("SUCCEEDED" | "ACCEPTED" | "OVERPAID")) {
-            return Ok(WebhookAction::Ignore { event });
+        // `data.reference` is present only "when available"; `checkout_id` is the other way home.
+        let reference = d["reference"].as_str().filter(|r| !r.is_empty()).unwrap_or("").to_string();
+        let checkout_id = d["checkout_id"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
+        // A deposit with no reference and no checkout (e.g. a virtual account) is not ours.
+        if reference.is_empty() && checkout_id.is_none() {
+            return Ok(WebhookAction::Ignore { event: format!("{event} (no reference)") });
         }
-        // A deposit with no checkout (for example a virtual account) carries no reference of ours.
-        let Some(reference) = d["reference"].as_str().filter(|r| !r.is_empty()) else {
-            return Ok(WebhookAction::Ignore { event: "collection.succeeded (no reference)".into() });
-        };
-        Ok(WebhookAction::Paid {
-            reference: reference.to_string(),
-            charge_id: d["charge_id"].as_str().map(str::to_string),
-            amount: d["amount"].as_str().map(str::to_string),
-            currency: d["currency"].as_str().map(str::to_string),
-        })
+        match event.as_str() {
+            // The money signal.
+            "collection.succeeded" if matches!(d["status"].as_str(), Some("SUCCEEDED" | "ACCEPTED" | "OVERPAID")) => {
+                Ok(WebhookAction::Paid {
+                    reference: reference.clone(),
+                    charge_id: d["charge_id"].as_str().map(str::to_string),
+                    amount: d["amount"].as_str().map(str::to_string),
+                    currency: d["currency"].as_str().map(str::to_string),
+                    session_id: checkout_id.clone(),
+                })
+            }
+            // The same payment, announced from the checkout side; either may arrive first.
+            "checkout.completed" if d["payment_status"].as_str() == Some("paid") && d["charge"]["id"].as_str().is_some() => {
+                Ok(WebhookAction::Paid {
+                    reference: reference.clone(),
+                    charge_id: d["charge"]["id"].as_str().map(str::to_string),
+                    amount: None,
+                    currency: None,
+                    session_id: checkout_id.clone(),
+                })
+            }
+            _ => Ok(WebhookAction::Ignore { event }),
+        }
     }
 }
 
@@ -312,7 +389,7 @@ mod tests {
     fn a_fresh_correctly_signed_event_is_accepted() {
         let g = BachsHttp::new();
         let a = g.parse_webhook(CREDS, &signed(now_unix(), PAID), PAID.as_bytes()).unwrap();
-        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("ch_1".into()), amount: Some("500.00".into()), currency: Some("NGN".into()) });
+        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("ch_1".into()), amount: Some("500.00".into()), currency: Some("NGN".into()), session_id: Some("chk_1".into()) });
     }
 
     #[test]
@@ -353,6 +430,25 @@ mod tests {
         assert!(ignore(r#"{"id":"e","type":"checkout.completed","data":{"reference":"ord_A","status":"SUCCEEDED"}}"#));
         assert!(ignore(r#"{"id":"e","type":"collection.succeeded","data":{"reference":"ord_A","status":"UNDERPAID"}}"#));
         assert!(ignore(r#"{"id":"e","type":"collection.succeeded","data":{"reference":null,"status":"SUCCEEDED"}}"#), "a deposit that is not ours");
+        // No reference but a checkout id: still our payment, matched by the checkout.
+        let body = r#"{"id":"e","type":"collection.succeeded","data":{"checkout_id":"chk_9","charge_id":"ch_9","status":"SUCCEEDED"}}"#;
+        assert_eq!(
+            g.parse_webhook(CREDS, &signed(now, body), body.as_bytes()).unwrap(),
+            WebhookAction::Paid { reference: "".into(), charge_id: Some("ch_9".into()), amount: None, currency: None, session_id: Some("chk_9".into()) }
+        );
+        // checkout.completed announces the same payment from the checkout side.
+        let body = r#"{"id":"e","type":"checkout.completed","data":{"checkout_id":"chk_9","reference":"ord_A","payment_status":"paid","charge":{"id":"ch_9","status":"succeeded"}}}"#;
+        assert!(matches!(g.parse_webhook(CREDS, &signed(now, body), body.as_bytes()).unwrap(), WebhookAction::Paid { .. }), "paid checkout");
+        assert!(ignore(r#"{"id":"e","type":"checkout.completed","data":{"payment_status":"no_payment_required"}}"#), "nothing was collected");
+        // The plain v1 headers verify too (Bachs sends both styles).
+        let mut h = HeaderMap::new();
+        h.insert("x-bachs-timestamp", now.to_string().parse().unwrap());
+        h.insert("x-bachs-signature", sign(WH, now, PAID.as_bytes()).parse().unwrap());
+        assert!(matches!(g.parse_webhook(CREDS, &h, PAID.as_bytes()).unwrap(), WebhookAction::Paid { .. }), "v1 headers");
+        let mut stale = HeaderMap::new();
+        stale.insert("x-bachs-timestamp", (now - 301).to_string().parse().unwrap());
+        stale.insert("x-bachs-signature", sign(WH, now - 301, PAID.as_bytes()).parse().unwrap());
+        assert!(matches!(g.parse_webhook(CREDS, &stale, PAID.as_bytes()), Err(AppError::Unauthorised)), "stale v1");
         assert!(ignore(r#"{"id":"e","type":"refund.paid","data":{}}"#));
         for s in ["ACCEPTED", "OVERPAID"] {
             let b = format!(r#"{{"id":"e","type":"collection.succeeded","data":{{"reference":"ord_A","charge_id":"ch_1","status":"{s}"}}}}"#);
@@ -374,6 +470,18 @@ mod tests {
         // a payment that names someone else's reference is returned as such, so the caller's reference check fails it
         let other = json!({"charge_id":"ch_2","status":"succeeded","amount":"1.00","currency":"NGN","reference":"ord_B"});
         assert_eq!(parse_payment(&other, "ord_A", None).unwrap().reference, "ord_B");
+
+        // The real retrieve-payment shape: payment_id, fees{}, amount_paid.
+        let real = json!({
+            "reference": "ord_A", "payment_id": "ch_1a2b", "checkout_id": "chk_1", "status": "succeeded",
+            "amount": "75000.00", "amount_paid": "75000.00", "currency": "NGN",
+            "fees": { "amount": "1125.00", "currency": "NGN" }, "payment_method": "NGN_BANK_TRANSFER",
+        });
+        let t = parse_payment(&real, "ord_A", Some("chk_1")).unwrap();
+        assert_eq!((t.id.as_str(), t.amount_kobo, t.fees_kobo, t.channel.as_deref()), ("ch_1a2b", 7_500_000, 112_500, Some("NGN_BANK_TRANSFER")));
+        // Underpaid-then-accepted: what arrived is what counts, so fulfilment can refuse a short payment.
+        let short = json!({ "payment_id": "ch_s", "status": "accepted", "amount": "500.00", "amount_paid": "450.00", "currency": "NGN", "reference": "ord_A" });
+        assert_eq!(parse_payment(&short, "ord_A", None).unwrap().amount_kobo, 45_000);
     }
 
     #[test]
@@ -412,5 +520,25 @@ mod tests {
         let g = BachsHttp::new();
         assert_eq!(g.base("sk_sandbox_abc"), "https://sandbox-api.bachs.io");
         assert_eq!(g.base("sk_live_abc"), "https://api.bachs.io");
+    }
+
+    #[test]
+    fn a_bank_transfer_checkout_is_restricted_to_bank_transfer() {
+        let req = InitializeRequest {
+            secret: "sk_live_x",
+            reference: "ord_A",
+            amount_kobo: 50_000,
+            currency: "NGN",
+            email: "a@b.com",
+            callback_url: Some("https://shop.example.com/order/ord_A"),
+            subaccount: None,
+            metadata: json!({ "order_id": "abc" }),
+        };
+        let card = checkout_body(&req, false);
+        assert!(card.get("payment_method_types").is_none(), "card checkout offers every method: {card}");
+        let transfer = checkout_body(&req, true);
+        assert_eq!(transfer["payment_method_types"], json!(["NGN_BANK_TRANSFER"]));
+        assert_eq!(transfer["pricing"]["amount"], "500.00");
+        assert_eq!(transfer["reference"], "ord_A", "the one-off account is tied to our order");
     }
 }

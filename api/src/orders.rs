@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::codes::new_order_reference;
 use crate::db::{audit, load_plan_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
-use crate::gateways::{open_payment, open_transfer, PaymentIntent};
+use crate::gateways::{open_payment, open_transfer, open_transfer_checkout, PaymentIntent};
 use crate::AppState;
 
 #[derive(Debug, Deserialize)]
@@ -67,22 +67,40 @@ pub async fn open_for(
     method: Option<&str>,
 ) -> Result<Opening> {
     if method == Some("transfer") {
-        let t = open_transfer(state, tenant, active, intent).await?;
-        let a = t.account;
-        Ok(Opening {
-            provider: t.provider,
-            gateway_ref: a.gateway_ref.clone(),
-            authorization_url: String::new(),
-            transfer: Some(TransferView {
-                bank_name: a.bank_name,
-                account_number: a.account_number,
-                account_name: a.account_name,
-                amount_kobo: a.amount_kobo,
-                expires_in_secs: a.expires_in_secs,
-                expires_at: a.expires_at,
-            }),
-            pay_method: "transfer",
-        })
+        // First choice: a transfer account shown on our own page (Paystack, Flutterwave, Monnify, Korapay).
+        match open_transfer(state, tenant, active, intent).await {
+            Ok(t) => {
+                let a = t.account;
+                Ok(Opening {
+                    provider: t.provider,
+                    gateway_ref: a.gateway_ref.clone(),
+                    authorization_url: String::new(),
+                    transfer: Some(TransferView {
+                        bank_name: a.bank_name,
+                        account_number: a.account_number,
+                        account_name: a.account_name,
+                        amount_kobo: a.amount_kobo,
+                        expires_in_secs: a.expires_in_secs,
+                        expires_at: a.expires_at,
+                    }),
+                    pay_method: "transfer",
+                })
+            }
+            Err(AppError::BadRequest(_)) => {
+                // No account-on-our-page provider is set up. Fall back to a hosted checkout restricted to
+                // bank transfer (Bachs): the customer pays into a one-off account number on that page.
+                // Its error (or the plain "not available" when nobody can do either) reaches the portal.
+                let i = open_transfer_checkout(state, tenant, active, intent).await?;
+                Ok(Opening {
+                    provider: i.provider,
+                    gateway_ref: i.gateway_ref,
+                    authorization_url: i.authorization_url,
+                    transfer: None,
+                    pay_method: "transfer",
+                })
+            }
+            Err(e) => Err(e),
+        }
     } else {
         let i = open_payment(state, tenant, active, intent).await?;
         Ok(Opening { provider: i.provider, gateway_ref: i.gateway_ref, authorization_url: i.authorization_url, transfer: None, pay_method: "card" })

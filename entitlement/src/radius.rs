@@ -4,27 +4,11 @@
 //! Attribute names follow FreeRADIUS's `dictionary.mikrotik`. Check them
 //! against your RouterOS and FreeRADIUS versions during the stage-3 test with
 //! `radtest`, especially `Mikrotik-Total-Limit-Gigawords`.
+//!
+//! Plans carry no bandwidth ceiling, so no `Mikrotik-Rate-Limit` attribute is
+//! ever emitted: a session is bounded only by its time and data budgets.
 
 use crate::entitlement::SessionLimits;
-use crate::plan::SpeedProfile;
-
-/// Format a speed profile for `Mikrotik-Rate-Limit`.
-///
-/// RouterOS reads the value as `rx/tx` **from the router's side**: `rx` is what
-/// the router receives from the client (the client's *upload*) and `tx` is what
-/// it sends to the client (the *download*). So the string is `up/down`.
-///
-/// Without burst: `2000k/5000k`.
-/// With burst: `up/down burst-up/burst-down threshold/threshold time/time`.
-pub fn mikrotik_rate_limit(speed: &SpeedProfile) -> String {
-    match &speed.burst {
-        None => format!("{}k/{}k", speed.up_kbps, speed.down_kbps),
-        Some(b) => format!(
-            "{}k/{}k {}k/{}k {}k/{}k {}/{}",
-            speed.up_kbps, speed.down_kbps, b.up_kbps, b.down_kbps, b.threshold_kbps, b.threshold_kbps, b.time_secs, b.time_secs
-        ),
-    }
-}
 
 /// Split a 64-bit byte count into the low 32 bits and the number of whole
 /// 4 GiB blocks (the "gigawords"), because RADIUS integers are 32 bits wide.
@@ -38,7 +22,6 @@ pub fn reply_attributes(limits: &SessionLimits) -> Vec<(String, String)> {
         ("Session-Timeout".to_owned(), limits.session_timeout_secs.to_string()),
         ("Idle-Timeout".to_owned(), limits.idle_timeout_secs.to_string()),
         ("Acct-Interim-Interval".to_owned(), limits.interim_secs.to_string()),
-        ("Mikrotik-Rate-Limit".to_owned(), mikrotik_rate_limit(&limits.speed)),
     ];
     if let Some(bytes) = limits.total_limit_bytes {
         let (low, giga) = split_gigawords(bytes);
@@ -53,22 +36,6 @@ pub fn reply_attributes(limits: &SessionLimits) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::Burst;
-
-    fn speed(burst: Option<Burst>) -> SpeedProfile {
-        SpeedProfile { down_kbps: 5000, up_kbps: 2000, burst, priority: 8 }
-    }
-
-    #[test]
-    fn rate_limit_is_upload_then_download() {
-        assert_eq!(mikrotik_rate_limit(&speed(None)), "2000k/5000k");
-    }
-
-    #[test]
-    fn rate_limit_with_burst() {
-        let b = Burst { down_kbps: 8000, up_kbps: 4000, threshold_kbps: 1500, time_secs: 10 };
-        assert_eq!(mikrotik_rate_limit(&speed(Some(b))), "2000k/5000k 4000k/8000k 1500k/1500k 10/10");
-    }
 
     #[test]
     fn gigawords_split() {

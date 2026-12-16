@@ -35,9 +35,10 @@ pub struct SessionRef {
 pub trait RouterControl: Send + Sync {
     /// End the session now.
     async fn disconnect(&self, s: &SessionRef) -> Result<(), String>;
-    /// Change the speed and/or the total time limit of a live session.
+    /// Change the total time limit of a live session.
     /// `timeout_secs` is the router's own meaning: total uptime allowed.
-    async fn set_limits(&self, s: &SessionRef, rate_limit: Option<&str>, timeout_secs: Option<u64>) -> Result<(), String>;
+    /// Plans carry no bandwidth ceiling, so no rate is ever sent.
+    async fn set_limits(&self, s: &SessionRef, timeout_secs: Option<u64>) -> Result<(), String>;
 }
 
 /// What `radclient` reads on stdin, one attribute per line. Values are quoted
@@ -123,11 +124,8 @@ impl RouterControl for RadClient {
         self.run("disconnect", radclient_input(s, &[])).await
     }
 
-    async fn set_limits(&self, s: &SessionRef, rate_limit: Option<&str>, timeout_secs: Option<u64>) -> Result<(), String> {
+    async fn set_limits(&self, s: &SessionRef, timeout_secs: Option<u64>) -> Result<(), String> {
         let mut extra = Vec::new();
-        if let Some(r) = rate_limit {
-            extra.push(("Mikrotik-Rate-Limit", r.to_string()));
-        }
         if let Some(t) = timeout_secs {
             extra.push(("Session-Timeout", t.to_string()));
         }
@@ -206,8 +204,8 @@ mod tests {
 
     #[test]
     fn coa_packet_text_is_exact() {
-        let t = radclient_input(&sess(), &[("Mikrotik-Rate-Limit", "250k/500k".into()), ("Session-Timeout", "3600".into())]);
-        assert_eq!(t, "Acct-Session-Id = \"81000001\"\nUser-Name = \"tkabc\"\nMikrotik-Rate-Limit = \"250k/500k\"\nSession-Timeout = \"3600\"\n");
+        let t = radclient_input(&sess(), &[("Session-Timeout", "3600".into())]);
+        assert_eq!(t, "Acct-Session-Id = \"81000001\"\nUser-Name = \"tkabc\"\nSession-Timeout = \"3600\"\n");
     }
 
     /// RouterOS refuses CoA and Disconnect-Request for a hotspot session unless

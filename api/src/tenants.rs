@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::admin::{authenticate, Perm, DEFAULT_KBPS};
+use crate::admin::{authenticate, Perm};
 use crate::db::{audit, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
 use crate::AppState;
@@ -20,7 +20,7 @@ fn valid_slug(s: &str) -> bool {
     (2..=40).contains(&s.len()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') && !s.starts_with('-') && !s.ends_with('-')
 }
 
-/// Create an establishment with its first site and the default 2 Mbps speed profile.
+/// Create an establishment with its first site.
 /// Run by the `create-tenant` command. Returns the tenant id.
 pub async fn create_tenant(pool: &PgPool, slug: &str, name: &str, site_slug: &str, site_name: &str) -> Result<Uuid> {
     if !valid_slug(slug) || !valid_slug(site_slug) {
@@ -44,11 +44,6 @@ pub async fn create_tenant(pool: &PgPool, slug: &str, name: &str, site_slug: &st
             _ => e.into(),
         })?;
     sqlx::query("INSERT INTO sites (tenant_id, name, slug) VALUES ($1, $2, $3)").bind(id).bind(site_name.trim()).bind(site_slug).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Standard 2 Mbps', $2, $2)")
-        .bind(id)
-        .bind(DEFAULT_KBPS)
-        .execute(&mut *tx)
-        .await?;
     audit(&mut tx, id, "system", None, "tenant.created", Some(("tenant", &id.to_string())), json!({ "slug": slug })).await?;
     tx.commit().await?;
     Ok(id)

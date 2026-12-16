@@ -1,7 +1,7 @@
 //! Database helpers: tenant-scoped transactions, the audit trail, and loading
 //! a plan into the entitlement engine's type.
 
-use entitlement::{Burst, FairUse, Plan, PlanKind, SpeedProfile};
+use entitlement::{Plan, PlanKind};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -52,24 +52,6 @@ pub async fn audit(
     Ok(())
 }
 
-fn speed_from(row: &PgRow, prefix: &str) -> Result<Option<SpeedProfile>> {
-    let col = |n: &str| format!("{prefix}{n}");
-    let down: Option<i32> = row.try_get(col("down_kbps").as_str())?;
-    let Some(down) = down else { return Ok(None) };
-    let up: i32 = row.try_get(col("up_kbps").as_str())?;
-    let b_down: Option<i32> = row.try_get(col("burst_down_kbps").as_str())?;
-    let b_up: Option<i32> = row.try_get(col("burst_up_kbps").as_str())?;
-    let b_thr: Option<i32> = row.try_get(col("burst_threshold_kbps").as_str())?;
-    let b_time: Option<i32> = row.try_get(col("burst_time_s").as_str())?;
-    let prio: i16 = row.try_get(col("priority").as_str())?;
-    // A burst needs all four numbers; a partly filled one is ignored.
-    let burst = match (b_down, b_up, b_thr, b_time) {
-        (Some(d), Some(u), Some(t), Some(s)) => Some(Burst { down_kbps: d as u32, up_kbps: u as u32, threshold_kbps: t as u32, time_secs: s as u32 }),
-        _ => None,
-    };
-    Ok(Some(SpeedProfile { down_kbps: down as u32, up_kbps: up as u32, burst, priority: prio as u8 }))
-}
-
 /// Everything the storefront needs to show and sell a plan.
 pub struct PlanRow {
     pub id: Uuid,
@@ -81,15 +63,8 @@ pub struct PlanRow {
 const PLAN_SELECT: &str = "
     SELECT p.id, p.name, p.kind::text AS kind, p.price_kobo, p.active_seconds, p.data_bytes,
            p.valid_seconds, p.activate_on_first_use, p.unused_expiry_seconds, p.device_limit,
-           p.swap_cooldown_s, p.active_threshold_bytes, p.idle_timeout_s, p.fup_daily_bytes,
-           s.down_kbps, s.up_kbps, s.burst_down_kbps, s.burst_up_kbps,
-           s.burst_threshold_kbps, s.burst_time_s, s.priority,
-           f.down_kbps AS f_down_kbps, f.up_kbps AS f_up_kbps, f.burst_down_kbps AS f_burst_down_kbps,
-           f.burst_up_kbps AS f_burst_up_kbps, f.burst_threshold_kbps AS f_burst_threshold_kbps,
-           f.burst_time_s AS f_burst_time_s, f.priority AS f_priority
-      FROM plans p
-      JOIN speed_profiles s ON s.id = p.speed_profile_id
-      LEFT JOIN speed_profiles f ON f.id = p.fup_speed_profile_id";
+           p.swap_cooldown_s, p.active_threshold_bytes, p.idle_timeout_s
+      FROM plans p";
 
 fn plan_from(row: &PgRow) -> Result<PlanRow> {
     let kind = match row.try_get::<String, _>("kind")?.as_str() {
@@ -97,14 +72,6 @@ fn plan_from(row: &PgRow) -> Result<PlanRow> {
         "data" => PlanKind::Data,
         "hybrid" => PlanKind::Hybrid,
         other => return Err(AppError::Internal(format!("unknown plan kind {other}"))),
-    };
-    let speed = speed_from(row, "")?.ok_or_else(|| AppError::Internal("plan has no speed profile".into()))?;
-    let fair_use = match row.try_get::<Option<i64>, _>("fup_daily_bytes")? {
-        Some(daily) => {
-            let throttled = speed_from(row, "f_")?.ok_or_else(|| AppError::Internal("fair-use plan has no slowed profile".into()))?;
-            Some(FairUse { daily_bytes: daily as u64, throttled })
-        }
-        None => None,
     };
     let plan = Plan {
         kind,
@@ -115,10 +82,8 @@ fn plan_from(row: &PgRow) -> Result<PlanRow> {
         unused_expiry_seconds: row.try_get::<i32, _>("unused_expiry_seconds")? as u32,
         device_limit: row.try_get::<i16, _>("device_limit")? as u8,
         swap_cooldown_secs: row.try_get::<i32, _>("swap_cooldown_s")? as u32,
-        speed,
         active_threshold_bytes: row.try_get::<i32, _>("active_threshold_bytes")? as u64,
         idle_timeout_secs: row.try_get::<i32, _>("idle_timeout_s")? as u32,
-        fair_use,
     };
     plan.validate().map_err(|e| AppError::Internal(format!("stored plan is invalid: {e:?}")))?;
     Ok(PlanRow { id: row.try_get("id")?, name: row.try_get("name")?, price_kobo: row.try_get("price_kobo")?, plan })

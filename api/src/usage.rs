@@ -47,20 +47,11 @@ pub struct UsageView {
     pub total_active_seconds: i64,
     pub total_bytes_in: i64,
     pub total_bytes_out: i64,
-    pub down_kbps: u32,
-    pub up_kbps: u32,
     pub device_limit: u8,
 }
 
 /// Look up one device's live purchase by the ticket the portal was issued.
-pub async fn device_usage(
-    state: &AppState,
-    tenant_slug: &str,
-    site_slug: &str,
-    username: &str,
-    mac: &str,
-    headers: &HeaderMap,
-) -> Result<UsageView> {
+pub async fn device_usage(state: &AppState, tenant_slug: &str, site_slug: &str, username: &str, mac: &str, headers: &HeaderMap) -> Result<UsageView> {
     // A ticket id is long and random, but a page that anyone can poll should
     // still be cheap to defend. One address gets a generous but finite budget.
     let who = client_ip(headers, state.config.trust_proxy).unwrap_or_else(|| "unknown".to_string());
@@ -120,8 +111,8 @@ pub async fn device_usage(
     .fetch_one(&mut *tx)
     .await?;
 
-    let plan: entitlement::Plan = serde_json::from_value(row.try_get("plan_snapshot")?)
-        .map_err(|e| AppError::Internal(format!("stored plan snapshot is unreadable: {e}")))?;
+    let plan: entitlement::Plan =
+        serde_json::from_value(row.try_get("plan_snapshot")?).map_err(|e| AppError::Internal(format!("stored plan snapshot is unreadable: {e}")))?;
     tx.commit().await?;
 
     Ok(UsageView {
@@ -151,8 +142,6 @@ pub async fn device_usage(
         total_active_seconds: totals.try_get("active_seconds")?,
         total_bytes_in: totals.try_get("bytes_in")?,
         total_bytes_out: totals.try_get("bytes_out")?,
-        down_kbps: plan.speed.down_kbps,
-        up_kbps: plan.speed.up_kbps,
         device_limit: plan.device_limit,
     })
 }

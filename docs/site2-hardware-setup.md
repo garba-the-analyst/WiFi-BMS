@@ -61,6 +61,14 @@ Write the real values on paper and label every cable.
 | EAP225 #2 | `192.168.88.22` | `192.168.88.1` | same SSID, VLAN 10 |
 | CPE510 hub | `10.20.0.10` | `10.20.0.1` | AP mode |
 | CPE510 remote | `10.20.0.11` | `10.20.0.1` | Client mode |
+
+> **Units swapped (2026-12-13):** the unit mounted at the hub is the one formerly
+> configured as the remote (`C0:3A:55:FD:A6:40`); it has been reconfigured in place as
+> the hub — AP mode, SSID `w2l-link-2`, channel 36, IP `10.20.0.10`. The other unit
+> (`C0:3A:55:FD:A9:E8`) becomes the remote client (`10.20.0.11`) when it is connected.
+> The router's static ARP for `10.20.0.10` already points at `…A6:40`; the `10.20.0.11`
+> static ARP was removed and must be re-added for `…A9:E8` at that point. Roles and IPs
+> above are unchanged — only which physical box fills each role swapped.
 | Archer C60 | `10.20.0.2` | `10.20.0.1` | AP mode, DHCP off |
 | CPE link SSID | `w2l-link-2` | — | WPA2-PSK, 5 GHz, hidden optional |
 | Client SSID | `Waste2Light AccessPoint` | — | open; the hotspot does the login |
@@ -204,7 +212,10 @@ Expected: `mgmt-dhcp` on `bridge`, `hs-dhcp` on `vlan10`, `hs-dhcp-remote` on `e
 `hotspot1` on `vlan10`, `hotspot-remote` on `ether3`.
 
 > The existing NAT rule (`srcnat … masquerade out-interface-list=WAN`) already covers both
-> client subnets, so no extra NAT rule is needed.
+> client subnets, so no extra NAT rule is needed for client internet. The router still needs
+> a separate `mgmt masq infra` rule so the management LAN can reach the CPEs/Archer;
+> `routeros-site2-extra.rsc` adds it together with the `remote-infra` address list and static
+> ARP entries.
 
 ---
 
@@ -240,7 +251,10 @@ Run **Quick Setup** → **Access Point**:
 Then:
 
 * **Network → DHCP Server**: **disable** it (the MikroTik hotspot serves DHCP).
-* **Wireless**: set the country/region, max TX power, and the fixed channel above.
+* **Wireless**: set the country/region and the fixed channel above, then set TX power to
+  **10 dBm** while the pair is a few metres apart on the bench. Maximum power at that spacing
+  overdrives the receiver (RSSI around 0 dBm); raise it only after mounting, aiming for
+  roughly -45 to -65 dBm.
 * **System → SNMP** (optional, for the Devices page): enable v2c, community other than
   `public`, allow only `192.168.88.2` if the UI permits.
 
@@ -265,6 +279,9 @@ Then **Quick Setup** → **Client**:
 3. From the MikroTik: `/ping 10.20.0.11` and `/ping 10.20.0.2` — 0% loss.
 4. On the hub, open the firmware's **Antenna Alignment** / **Wireless Statistics** page and
    aim for **better than -65 dBm**. The platform flags -75 dBm or worse.
+
+> A bench reading around -2 dBm means the radios are too close (or still at high power), not a
+> good link. Separate them or lower TX power to 10 dBm before judging the link.
 
 > If the link associates but no client gets an address, check that DHCP is disabled on both
 > CPEs and that the remote CPE is in **Client**, not **AP Router**.
@@ -387,7 +404,23 @@ Do this before mounting.
 4. Router: `/ip hotspot active print` shows `server=hotspot-remote`.
 5. Admin → **Customers** shows the session (same site-2).
 
-### 10.3 RADIUS sanity
+### 10.3 Pre-login walled garden
+
+From a client that has **not** logged in yet, bound to the hotspot interface:
+
+```bash
+curl -I http://example.com/                  # 302 -> http://10.20.0.1/login?dst=...
+curl -I https://wifi.waste2light.com/        # 200
+curl -I https://api.paystack.co/             # 200
+curl -I https://api.korapay.com/             # 200
+curl -I https://example.com/                 # times out / TLS reset = correctly blocked
+```
+
+If the portal or a provider times out, the IP walled garden is stale. Paste
+`deploy/routeros-walled-garden-refresh.rsc` (see section 9 of `troubleshooting.md`) and
+retest. `device-mode home` blocks host-name entries, so this IP list is what actually works.
+
+### 10.4 RADIUS sanity
 
 ```bash
 # on the mini-PC

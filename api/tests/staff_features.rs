@@ -60,16 +60,10 @@ async fn world_with(require_2fa: bool, mail_on: bool) -> Option<World> {
         .fetch_one(&admin)
         .await
         .unwrap();
-    let profile: Uuid = sqlx::query_scalar("INSERT INTO speed_profiles (tenant_id, name, down_kbps, up_kbps) VALUES ($1, 'Std', 2000, 2000) RETURNING id")
-        .bind(tenant)
-        .fetch_one(&admin)
-        .await
-        .unwrap();
     let plan: Uuid = sqlx::query_scalar(
-        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id) VALUES ($1, '1 Hour', 'time', 20000, 3600, 86400, $2) RETURNING id",
+        "INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds) VALUES ($1, '1 Hour', 'time', 20000, 3600, 86400) RETURNING id",
     )
     .bind(tenant)
-    .bind(profile)
     .fetch_one(&admin)
     .await
     .unwrap();
@@ -85,7 +79,13 @@ async fn world_with(require_2fa: bool, mail_on: bool) -> Option<World> {
         pool: app,
         gateway: Arc::new(Down),
         master_key: MasterKey::from_hex(&"00".repeat(32)).unwrap(),
-        config: Config { hotspot_login_url: "http://10.10.0.1/login".into(), public_base_url: "https://wifi.test".into(), fallback_email_domain: "guest.test".into(), trust_proxy: false, require_2fa },
+        config: Config {
+            hotspot_login_url: "http://10.10.0.1/login".into(),
+            public_base_url: "https://wifi.test".into(),
+            fallback_email_domain: "guest.test".into(),
+            trust_proxy: false,
+            require_2fa,
+        },
         limiter: Arc::new(RateLimiter::new()),
         sms: Arc::new(sms.clone()),
         mailer,
@@ -404,10 +404,10 @@ async fn resetting_someones_two_step_forces_them_to_enrol_again() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn plans_are_customisable_and_bandwidth_defaults_to_two_mbps() {
+async fn plans_are_customisable() {
     let Some(w) = world().await else { return };
     let adm = w.staff("adm@x.test", "admin").await;
-    // hourly time plan, nothing said about speed or devices: 2 Mbps both ways, one device
+    // hourly time plan, one device by default
     let (s, v, _) = w
         .call("POST", "/plans", Some(&adm), Some(json!({ "name": "2 Hours", "kind": "time", "price_kobo": 30000, "duration": { "unit": "hour", "count": 2 } })))
         .await;
@@ -415,44 +415,24 @@ async fn plans_are_customisable_and_bandwidth_defaults_to_two_mbps() {
     let (_, plans, _) = w.call("GET", "/plans", Some(&adm), None).await;
     let p = plans.as_array().unwrap().iter().find(|p| p["name"] == "2 Hours").unwrap();
     assert_eq!((p["active_seconds"].as_i64(), p["valid_seconds"].as_i64()), (Some(7200), Some(86_400)));
-    assert_eq!((p["down_kbps"].as_i64(), p["up_kbps"].as_i64(), p["device_limit"].as_i64()), (Some(2000), Some(2000), Some(1)));
-    // weekly plan for three devices at 5 Mbps down / 2 Mbps up: a profile is made, and shared by the next plan that asks
-    let body = |name: &str| json!({ "name": name, "kind": "time", "price_kobo": 500000, "duration": { "unit": "week", "count": 1 }, "device_limit": 3, "down_kbps": 5000, "up_kbps": 2000 });
+    assert_eq!(p["device_limit"].as_i64(), Some(1));
+    // a weekly three-device plan
+    let body = |name: &str| json!({ "name": name, "kind": "time", "price_kobo": 500000, "duration": { "unit": "week", "count": 1 }, "device_limit": 3 });
     assert_eq!(w.call("POST", "/plans", Some(&adm), Some(body("Weekly A"))).await.0, StatusCode::OK);
     assert_eq!(w.call("POST", "/plans", Some(&adm), Some(body("Weekly B"))).await.0, StatusCode::OK);
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM speed_profiles WHERE tenant_id = $1 AND down_kbps = 5000 AND up_kbps = 2000")
-        .bind(w.tenant)
-        .fetch_one(&w.admin)
-        .await
-        .unwrap();
-    assert_eq!(n, 1);
-    // data plan: size, expiry, devices, bandwidth
+    // data plan: size, expiry, devices
     let (s, v, _) = w
         .call("POST", "/plans", Some(&adm), Some(json!({ "name": "5 GB", "kind": "data", "price_kobo": 250000, "data_bytes": 5_368_709_120i64, "valid_for": { "unit": "day", "count": 7 }, "device_limit": 2 })))
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let (_, plans, _) = w.call("GET", "/plans", Some(&adm), None).await;
     let d = plans.as_array().unwrap().iter().find(|p| p["name"] == "5 GB").unwrap();
-    assert_eq!(
-        (d["data_bytes"].as_i64(), d["valid_seconds"].as_i64(), d["active_seconds"].is_null(), d["down_kbps"].as_i64()),
-        (Some(5_368_709_120), Some(604_800), true, Some(2000))
-    );
-    // a data plan with no data, and nonsense speeds, are refused
+    assert_eq!((d["data_bytes"].as_i64(), d["valid_seconds"].as_i64(), d["active_seconds"].is_null()), (Some(5_368_709_120), Some(604_800), true));
+    // a data plan with no data is refused
     assert_eq!(
         w.call("POST", "/plans", Some(&adm), Some(json!({ "name": "bad", "kind": "data", "price_kobo": 1, "valid_for": { "unit": "day", "count": 1 } })))
             .await
             .0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        w.call(
-            "POST",
-            "/plans",
-            Some(&adm),
-            Some(json!({ "name": "bad", "kind": "time", "price_kobo": 1, "duration": { "unit": "day", "count": 1 }, "down_kbps": 5 }))
-        )
-        .await
-        .0,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
@@ -540,7 +520,7 @@ async fn special_vouchers_give_unlimited_access_to_non_reps_only_and_can_be_revo
     let Some(w) = world().await else { return };
     let adm = w.staff("adm@x.test", "admin").await;
     let rep = w.staff("rep@x.test", "customer_rep").await;
-    let body = json!({ "label": "Chairman's guests", "site": "site-1", "devices": 3, "count": 2, "down_kbps": 10000, "up_kbps": 5000 });
+    let body = json!({ "label": "Chairman's guests", "site": "site-1", "devices": 3, "count": 2 });
     assert_eq!(w.call("POST", "/vouchers/special", Some(&rep), Some(body.clone())).await.0, StatusCode::FORBIDDEN);
     assert_eq!(
         w.call("POST", "/vouchers/special", Some(&adm), Some(json!({ "label": "  ", "site": "site-1" }))).await.0,
@@ -553,15 +533,15 @@ async fn special_vouchers_give_unlimited_access_to_non_reps_only_and_can_be_revo
     assert_eq!(v["ends"], "never");
     let codes: Vec<String> = v["vouchers"].as_array().unwrap().iter().map(|c| c["access_code"].as_str().unwrap().replace(' ', "")).collect();
     assert_eq!(codes.len(), 2);
-    // terms: unlimited (no price, no budget beyond the window), 3 devices, own speed, hidden from the price list
-    let (price, special, active, devices, down): (i64, bool, bool, i16, i32) = sqlx::query_as(
-        "SELECT p.price_kobo, p.is_special, p.is_active, p.device_limit, s.down_kbps FROM access_codes c JOIN entitlements e ON e.access_code_id = c.id JOIN plans p ON p.id = e.plan_id JOIN speed_profiles s ON s.id = p.speed_profile_id WHERE c.code = $1",
+    // terms: unlimited (no price, no budget beyond the window), 3 devices, hidden from the price list
+    let (price, special, active, devices): (i64, bool, bool, i16) = sqlx::query_as(
+        "SELECT p.price_kobo, p.is_special, p.is_active, p.device_limit FROM access_codes c JOIN entitlements e ON e.access_code_id = c.id JOIN plans p ON p.id = e.plan_id WHERE c.code = $1",
     )
     .bind(&codes[0])
     .fetch_one(&w.admin)
     .await
     .unwrap();
-    assert_eq!((price, special, active, devices, down), (0, true, false, 3, 10000));
+    assert_eq!((price, special, active, devices), (0, true, false, 3));
     let (_, public, _) = w.public("GET", "/sites/site-1/plans", None).await;
     assert!(public.as_array().unwrap().iter().all(|p| !p["name"].as_str().unwrap().starts_with("Special")), "never on the price list");
     let (_, admin_plans, _) = w.call("GET", "/plans", Some(&adm), None).await;
@@ -783,13 +763,8 @@ async fn a_new_establishment_is_one_command_and_is_fully_separate() {
     let id = platform_api::tenants::create_tenant(&w.state.pool, &slug, "Hotel Minna", "lobby", "Lobby").await.unwrap();
     assert!(platform_api::tenants::create_tenant(&w.state.pool, &slug, "Again", "lobby", "Lobby").await.is_err(), "slug is unique");
     assert!(platform_api::tenants::create_tenant(&w.state.pool, "Bad Slug", "x", "lobby", "Lobby").await.is_err());
-    let (sites, profile): (i64, i32) =
-        sqlx::query_as("SELECT (SELECT count(*) FROM sites WHERE tenant_id = $1), (SELECT down_kbps FROM speed_profiles WHERE tenant_id = $1)")
-            .bind(id)
-            .fetch_one(&w.admin)
-            .await
-            .unwrap();
-    assert_eq!((sites, profile), (1, 2000), "a site and the default 2 Mbps profile");
+    let sites: i64 = sqlx::query_scalar("SELECT count(*) FROM sites WHERE tenant_id = $1").bind(id).fetch_one(&w.admin).await.unwrap();
+    assert_eq!(sites, 1, "one site");
     platform_api::admin::create_admin(&w.state, &slug, "owner@hotel.test", PW, "system_admin").await.unwrap();
     let (s, v, _) = w.req("POST", &format!("/v1/t/{slug}/admin/login"), None, Some(json!({ "email": "owner@hotel.test", "password": PW }))).await;
     assert_eq!(s, StatusCode::OK, "{v}");

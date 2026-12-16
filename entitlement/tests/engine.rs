@@ -9,10 +9,6 @@ const T0: UnixSecs = 1_800_000_000; // an arbitrary start time
 const MINUTE: u32 = 60;
 const ACTIVE: u64 = 100_000; // bytes per minute that count as active (threshold is 20 KB)
 
-fn speed(down: u32, up: u32) -> SpeedProfile {
-    SpeedProfile { down_kbps: down, up_kbps: up, burst: None, priority: 8 }
-}
-
 fn base_plan(kind: PlanKind) -> Plan {
     Plan {
         kind,
@@ -23,10 +19,8 @@ fn base_plan(kind: PlanKind) -> Plan {
         unused_expiry_seconds: 90 * 86_400,
         device_limit: 1,
         swap_cooldown_secs: 86_400,
-        speed: speed(5000, 2000),
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
-        fair_use: None,
     }
 }
 
@@ -214,29 +208,7 @@ fn the_validity_window_ends_a_plan_even_with_budget_left() {
     assert_eq!(e.status, Status::Expired);
 }
 
-// ------------------------------------------------------------------- fair use
-
-fn fair_use_plan() -> Plan {
-    Plan { fair_use: Some(FairUse { daily_bytes: 1000, throttled: speed(1000, 500) }), ..data_plan(10_000_000) }
-}
-
-#[test]
-fn fair_use_slows_the_customer_after_the_daily_cap_and_resets_at_local_midnight() {
-    let mut e = Entitlement::grant("e1", fair_use_plan(), T0).unwrap();
-    e.activate(T0);
-    let mut s = SessionState::default();
-
-    assert!(!apply_usage(&mut e, &mut s, sample(600), T0 + 60, TZ).throttled);
-    assert!(apply_usage(&mut e, &mut s, sample(600), T0 + 120, TZ).throttled, "1200 bytes passes the 1000-byte cap");
-    let limits = e.session_limits(T0 + 130, TZ).unwrap();
-    assert!(limits.throttled);
-    assert_eq!(limits.speed, speed(1000, 500));
-
-    // The next local day starts fresh.
-    let o = apply_usage(&mut e, &mut s, sample(100), T0 + 86_400 + 60, TZ);
-    assert!(!o.throttled);
-    assert_eq!(e.fup_bytes_today, 100);
-}
+// ------------------------------------------------------------------- timezone
 
 #[test]
 fn local_day_follows_the_site_timezone() {
@@ -288,7 +260,7 @@ fn reply_attributes_for_a_time_plan() {
     assert_eq!(get("Session-Timeout"), Some("3600"));
     assert_eq!(get("Idle-Timeout"), Some("300"));
     assert_eq!(get("Acct-Interim-Interval"), Some("60"));
-    assert_eq!(get("Mikrotik-Rate-Limit"), Some("2000k/5000k"));
+    assert_eq!(get("Mikrotik-Rate-Limit"), None, "plans carry no bandwidth ceiling");
     assert_eq!(get("Mikrotik-Total-Limit"), None);
 }
 
@@ -351,7 +323,7 @@ fn swap_errors() {
 #[cfg(feature = "serde")]
 #[test]
 fn an_entitlement_round_trips_through_json_for_the_plan_snapshot_column() {
-    let mut e = Entitlement::grant("e1", fair_use_plan(), T0).unwrap();
+    let mut e = Entitlement::grant("e1", data_plan(10_000_000), T0).unwrap();
     e.activate(T0);
     let json = serde_json::to_string(&e).unwrap();
     let back: Entitlement = serde_json::from_str(&json).unwrap();

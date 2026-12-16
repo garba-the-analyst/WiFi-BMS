@@ -42,30 +42,21 @@ END $$;
 SELECT set_config('app.tenant_id', '11111111-1111-1111-1111-111111111111', false);
 
 -- ---------------- Test 2: plan budgets must match the plan kind ----------------
-INSERT INTO speed_profiles (id, tenant_id, name, down_kbps, up_kbps) VALUES
-  ('b0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'Standard 5M', 5000, 2000),
-  ('b0000000-0000-0000-0000-000000000002', '11111111-1111-1111-1111-111111111111', 'Throttled 1M', 1000, 500);
 DO $$
 BEGIN
     -- a time plan carrying a data budget is invalid
     BEGIN
-        INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, speed_profile_id)
-        VALUES ('11111111-1111-1111-1111-111111111111', 'Bad time plan', 'time', 10000, 3600, 1000000, 86400, 'b0000000-0000-0000-0000-000000000001');
+        INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds)
+        VALUES ('11111111-1111-1111-1111-111111111111', 'Bad time plan', 'time', 10000, 3600, 1000000, 86400);
         RAISE EXCEPTION 'mismatched plan should have been refused';
     EXCEPTION WHEN check_violation THEN NULL; END;
-    -- a plan with a fair-use cap but no throttled profile is invalid
-    BEGIN
-        INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id, fup_daily_bytes)
-        VALUES ('11111111-1111-1111-1111-111111111111', 'Bad fup plan', 'time', 10000, 3600, 86400, 'b0000000-0000-0000-0000-000000000001', 5000000000);
-        RAISE EXCEPTION 'fup without profile should have been refused';
-    EXCEPTION WHEN check_violation THEN NULL; END;
     -- good plans
-    INSERT INTO plans (id, tenant_id, name, kind, price_kobo, active_seconds, valid_seconds, speed_profile_id) VALUES
-      ('c0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'Test hourly', 'time', 10000, 3600, 86400, 'b0000000-0000-0000-0000-000000000001');
-    INSERT INTO plans (tenant_id, name, kind, price_kobo, data_bytes, valid_seconds, speed_profile_id) VALUES
-      ('11111111-1111-1111-1111-111111111111', 'Test data', 'data', 50000, 1073741824, 2592000, 'b0000000-0000-0000-0000-000000000001');
-    INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, device_limit, speed_profile_id, fup_daily_bytes, fup_speed_profile_id) VALUES
-      ('11111111-1111-1111-1111-111111111111', 'Test hybrid', 'hybrid', 90000, 86400, 5368709120, 604800, 3, 'b0000000-0000-0000-0000-000000000001', 1073741824, 'b0000000-0000-0000-0000-000000000002');
+    INSERT INTO plans (id, tenant_id, name, kind, price_kobo, active_seconds, valid_seconds) VALUES
+      ('c0000000-0000-0000-0000-000000000001', '11111111-1111-1111-1111-111111111111', 'Test hourly', 'time', 10000, 3600, 86400);
+    INSERT INTO plans (tenant_id, name, kind, price_kobo, data_bytes, valid_seconds) VALUES
+      ('11111111-1111-1111-1111-111111111111', 'Test data', 'data', 50000, 1073741824, 2592000);
+    INSERT INTO plans (tenant_id, name, kind, price_kobo, active_seconds, data_bytes, valid_seconds, device_limit) VALUES
+      ('11111111-1111-1111-1111-111111111111', 'Test hybrid', 'hybrid', 90000, 86400, 5368709120, 604800, 3);
     RAISE NOTICE 'PASS 2: plan constraints';
 END $$;
 

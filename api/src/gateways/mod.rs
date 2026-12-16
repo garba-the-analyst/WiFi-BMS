@@ -50,9 +50,15 @@ use crate::AppState;
 pub const PROVIDERS: [&str; 5] = ["paystack", "bachs", "flutterwave", "monnify", "korapay"];
 
 /// Providers that can show a one-off bank account on OUR page (the customer never leaves it).
-/// Bachs is hosted-checkout only until its virtual-account API is confirmed.
 pub fn supports_transfer(provider: &str) -> bool {
     matches!(provider, "paystack" | "flutterwave" | "monnify" | "korapay")
+}
+
+/// Providers with a hosted checkout that can be restricted to bank transfer alone (the customer pays
+/// into a one-off account number on the provider's page). Bachs only: its permanent virtual account is
+/// one shared number with no order tied to it, so it is deliberately not used for customer payments.
+pub fn supports_transfer_checkout(provider: &str) -> bool {
+    provider == "bachs"
 }
 
 /// How long a provider that just failed is pushed to the back of the queue.
@@ -223,6 +229,9 @@ impl Gateway for MultiGateway {
     }
     async fn open_transfer(&self, req: InitializeRequest<'_>) -> Result<TransferAccount> {
         self.pick(req.secret)?.open_transfer(req).await
+    }
+    async fn open_transfer_checkout(&self, req: InitializeRequest<'_>) -> Result<OpenedPayment> {
+        self.pick(req.secret)?.open_transfer_checkout(req).await
     }
     async fn verify_with(&self, secret: &str, reference: &str, hint: &VerifyHint) -> Result<VerifiedTransaction> {
         self.pick(secret)?.verify_with(secret, reference, hint).await
@@ -494,6 +503,34 @@ pub async fn open_transfer(state: &AppState, tenant: Uuid, active: &[ActiveGatew
             }
             Err(e @ AppError::Gateway(_)) => {
                 tracing::warn!(provider = %g.provider, error = %e, "provider could not give a transfer account; trying the next one");
+                trip(tenant, &g.provider);
+                record_event(state, tenant, &g.provider, false, "open", Some(e.to_string()));
+                last = Some(e);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| gw("no payment provider is available")))
+}
+
+/// Open a bank-transfer-only hosted checkout (Bachs): the customer pays into a one-off account number
+/// on the provider's page, tied to our reference. The fallback for when no provider can show an account
+/// on our own page, so "no transfer provider set up" no longer dead-ends the transfer button.
+pub async fn open_transfer_checkout(state: &AppState, tenant: Uuid, active: &[ActiveGateway], intent: &PaymentIntent<'_>) -> Result<Opened> {
+    let capable: Vec<ActiveGateway> = active.iter().filter(|g| supports_transfer_checkout(&g.provider)).cloned().collect();
+    if capable.is_empty() {
+        return Err(AppError::BadRequest("bank transfer is not available right now; please pay by card".into()));
+    }
+    let mut last: Option<AppError> = None;
+    for g in ordered(state, tenant, &capable).await {
+        match state.gateway.open_transfer_checkout(request(g, intent)).await {
+            Ok(o) => {
+                clear(tenant, &g.provider);
+                record_event(state, tenant, &g.provider, true, "open", None);
+                return Ok(Opened { provider: g.provider.clone(), authorization_url: o.authorization_url, gateway_ref: o.gateway_ref });
+            }
+            Err(e @ AppError::Gateway(_)) => {
+                tracing::warn!(provider = %g.provider, error = %e, "provider could not open a bank-transfer checkout; trying the next one");
                 trip(tenant, &g.provider);
                 record_event(state, tenant, &g.provider, false, "open", Some(e.to_string()));
                 last = Some(e);

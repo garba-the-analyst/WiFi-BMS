@@ -9,11 +9,12 @@
 //!    not charged for the idle time.
 //! 2. **How many bytes to charge** against a data budget (all traffic counts).
 //! 3. **Should the session go on?** Continue, or disconnect with a reason.
-//! 4. **Is fair use now in force?** Reported as `throttled`; the caller changes
-//!    the router's rate limit when it flips.
+//!
+//! There is no speed step: plans carry no bandwidth ceiling, so nothing here
+//! ever slows a customer down. Time and data budgets are the only limits.
 
 use crate::entitlement::Entitlement;
-use crate::{local_day, UnixSecs};
+use crate::UnixSecs;
 
 /// Usage reported since the previous update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,15 +62,13 @@ pub struct Outcome {
     pub charged_active_secs: u32,
     /// Bytes taken from the data budget in this step.
     pub charged_bytes: u64,
-    /// Whether the fair-use speed applies after this step.
-    pub throttled: bool,
 }
 
 /// Apply one accounting update to an entitlement.
 ///
-/// Mutates `ent` (remaining budgets, fair-use counter, status) and `session`
+/// Mutates `ent` (remaining budgets, status) and `session`
 /// (idle run, totals). The caller writes the charges to the usage ledger.
-pub fn apply_usage(ent: &mut Entitlement, session: &mut SessionState, sample: UsageSample, now: UnixSecs, tz_offset_secs: i32) -> Outcome {
+pub fn apply_usage(ent: &mut Entitlement, session: &mut SessionState, sample: UsageSample, now: UnixSecs, _tz_offset_secs: i32) -> Outcome {
     let total = sample.bytes_in.saturating_add(sample.bytes_out);
     let active = total >= ent.plan.active_threshold_bytes;
 
@@ -87,16 +86,6 @@ pub fn apply_usage(ent: &mut Entitlement, session: &mut SessionState, sample: Us
     if let Some(rem) = ent.remaining_bytes {
         charged_bytes = total.min(rem);
         ent.remaining_bytes = Some(rem - charged_bytes);
-    }
-
-    // Fair use: count today's bytes, resetting at local midnight.
-    if ent.plan.fair_use.is_some() {
-        let today = local_day(now, tz_offset_secs);
-        if ent.fup_day != Some(today) {
-            ent.fup_day = Some(today);
-            ent.fup_bytes_today = 0;
-        }
-        ent.fup_bytes_today = ent.fup_bytes_today.saturating_add(total);
     }
 
     // Idle tracking.
@@ -126,5 +115,5 @@ pub fn apply_usage(ent: &mut Entitlement, session: &mut SessionState, sample: Us
         ent.refresh_status(now);
     }
 
-    Outcome { action, active, charged_active_secs, charged_bytes, throttled: ent.fair_use_throttled(now, tz_offset_secs) }
+    Outcome { action, active, charged_active_secs, charged_bytes }
 }

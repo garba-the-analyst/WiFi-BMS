@@ -24,7 +24,6 @@ pub enum Decision {
 #[derive(Debug, Default, Clone)]
 struct Mem {
     timeout: Option<u64>,
-    rate: Option<String>,
 }
 
 pub struct Agent {
@@ -98,11 +97,11 @@ impl Agent {
         req.dhcp_vendor_class = h.vendor_class;
         match self.central.authorize(&req).await {
             Ok(AuthorizeReply::Accept { attributes, .. }) => {
+                // Plans carry no bandwidth ceiling. Strip any rate attribute an older
+                // platform may still send, so no per-user queue is ever created.
+                let attributes: Vec<(String, String)> = attributes.into_iter().filter(|(k, _)| k != "Mikrotik-Rate-Limit").collect();
                 // Remember what the router starts with, for change detection later.
-                let mem = Mem {
-                    timeout: attributes.iter().find(|(k, _)| k == "Session-Timeout").and_then(|(_, v)| v.parse().ok()),
-                    rate: attributes.iter().find(|(k, _)| k == "Mikrotik-Rate-Limit").map(|(_, v)| v.clone()),
-                };
+                let mem = Mem { timeout: attributes.iter().find(|(k, _)| k == "Session-Timeout").and_then(|(_, v)| v.parse().ok()) };
                 self.sessions.lock().expect("sessions lock").insert(req.username.clone(), mem);
                 Decision::Accept(attributes)
             }
@@ -217,34 +216,23 @@ impl Agent {
         // seconds left. Idle minutes pass without costing plan time, so the
         // limit must move out by exactly the idle time.
         let new_timeout = reply.session_timeout_secs.map(|left| u64::from(req.session_secs) + u64::from(left));
-        let (send_rate, send_timeout) = {
+        let send_timeout = {
             let mut map = self.sessions.lock().expect("sessions lock");
             let mem = map.entry(req.username.clone()).or_default();
-            let rate = match (&reply.rate_limit, &mem.rate) {
-                (Some(new), Some(old)) if new == old => None,
-                (Some(new), _) => Some(new.clone()),
-                _ => None,
-            };
-            let timeout = match (new_timeout, mem.timeout) {
+            match (new_timeout, mem.timeout) {
                 (Some(new), Some(old)) if new == old => None,
                 (Some(new), _) => Some(new),
                 _ => None,
-            };
-            (rate, timeout)
+            }
         };
-        if send_rate.is_none() && send_timeout.is_none() {
+        if send_timeout.is_none() {
             return;
         }
-        match self.router.set_limits(&session, send_rate.as_deref(), send_timeout).await {
+        match self.router.set_limits(&session, send_timeout).await {
             Ok(()) => {
                 let mut map = self.sessions.lock().expect("sessions lock");
                 let mem = map.entry(req.username.clone()).or_default();
-                if send_rate.is_some() {
-                    mem.rate = send_rate;
-                }
-                if send_timeout.is_some() {
-                    mem.timeout = send_timeout;
-                }
+                mem.timeout = send_timeout;
             }
             Err(e) => {
                 tracing::error!(error = %e, "router CoA failed; will retry on the next update");
@@ -311,7 +299,7 @@ mod tests {
             self.auth.lock().unwrap().take().expect("test set an authorize answer")
         }
         async fn accounting(&self, req: &AccountingReq) -> Result<AccountingReply, CentralError> {
-            let r = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| Ok(cont(None, None)));
+            let r = self.replies.lock().unwrap().pop_front().unwrap_or_else(|| Ok(cont(None)));
             if r.is_ok() {
                 self.seen.lock().unwrap().push(req.clone());
             }
@@ -325,7 +313,7 @@ mod tests {
     #[derive(Default)]
     struct FakeRouter {
         disconnects: Mutex<Vec<(String, Option<String>)>>,
-        coas: Mutex<Vec<(Option<String>, Option<u64>)>>,
+        coas: Mutex<Vec<Option<u64>>>,
     }
 
     #[async_trait]
@@ -334,8 +322,8 @@ mod tests {
             self.disconnects.lock().unwrap().push((s.username.clone(), s.framed_ip.clone()));
             Ok(())
         }
-        async fn set_limits(&self, _: &SessionRef, rate: Option<&str>, t: Option<u64>) -> Result<(), String> {
-            self.coas.lock().unwrap().push((rate.map(str::to_string), t));
+        async fn set_limits(&self, _: &SessionRef, t: Option<u64>) -> Result<(), String> {
+            self.coas.lock().unwrap().push(t);
             Ok(())
         }
     }
@@ -348,8 +336,8 @@ mod tests {
         }
     }
 
-    fn cont(rate: Option<&str>, timeout: Option<u32>) -> AccountingReply {
-        AccountingReply { action: "continue".into(), reason: None, rate_limit: rate.map(str::to_string), session_timeout_secs: timeout }
+    fn cont(timeout: Option<u32>) -> AccountingReply {
+        AccountingReply { action: "continue".into(), reason: None, session_timeout_secs: timeout }
     }
 
     fn acct(status: &str, secs: u32) -> AccountingReq {
@@ -389,7 +377,8 @@ mod tests {
             attributes: vec![("Session-Timeout".into(), "3600".into()), ("Mikrotik-Rate-Limit".into(), "2000k/5000k".into())],
         }));
         let d = a.authorize(auth_req()).await;
-        assert!(matches!(d, Decision::Accept(ref v) if v.len() == 2));
+        // The rate attribute the platform (older build) sent is stripped: no bandwidth ceiling.
+        assert!(matches!(d, Decision::Accept(ref v) if v.len() == 1 && v[0].0 == "Session-Timeout"));
         assert_eq!(c.seen_auth.lock().unwrap()[0].dhcp_hostname.as_deref(), Some("Amina-iPhone"));
     }
 
@@ -407,12 +396,7 @@ mod tests {
     #[tokio::test]
     async fn a_disconnect_decision_reaches_the_router() {
         let (a, c, r) = agent("disc", Arc::new(NoHints));
-        c.replies.lock().unwrap().push_back(Ok(AccountingReply {
-            action: "disconnect".into(),
-            reason: Some("idle".into()),
-            rate_limit: None,
-            session_timeout_secs: None,
-        }));
+        c.replies.lock().unwrap().push_back(Ok(AccountingReply { action: "disconnect".into(), reason: Some("idle".into()), session_timeout_secs: None }));
         a.accounting(acct("interim", 300)).await;
         assert_eq!(*r.disconnects.lock().unwrap(), vec![("tkabc".to_string(), None)]);
     }
@@ -422,12 +406,7 @@ mod tests {
     #[tokio::test]
     async fn a_disconnect_carries_the_address_the_router_gave_the_customer() {
         let (a, c, r) = agent("disc-ip", Arc::new(NoHints));
-        c.replies.lock().unwrap().push_back(Ok(AccountingReply {
-            action: "disconnect".into(),
-            reason: Some("revoked".into()),
-            rate_limit: None,
-            session_timeout_secs: None,
-        }));
+        c.replies.lock().unwrap().push_back(Ok(AccountingReply { action: "disconnect".into(), reason: Some("revoked".into()), session_timeout_secs: None }));
         let mut req = acct("interim", 60);
         req.ip = Some("10.10.0.50".into());
         a.accounting(req).await;
@@ -445,35 +424,19 @@ mod tests {
         a.authorize(auth_req()).await;
 
         // After an ACTIVE minute: 60 s online, 3540 left, so the limit is still 3600. No CoA needed.
-        c.replies.lock().unwrap().push_back(Ok(cont(Some("2000k/5000k"), Some(3540))));
+        c.replies.lock().unwrap().push_back(Ok(cont(Some(3540))));
         a.accounting(acct("interim", 60)).await;
         assert!(r.coas.lock().unwrap().is_empty(), "nothing changed, nothing sent");
 
         // After an IDLE minute: 120 s online, still 3540 left, so the router may run until 3660.
-        c.replies.lock().unwrap().push_back(Ok(cont(Some("2000k/5000k"), Some(3540))));
+        c.replies.lock().unwrap().push_back(Ok(cont(Some(3540))));
         a.accounting(acct("interim", 120)).await;
-        assert_eq!(*r.coas.lock().unwrap(), vec![(None, Some(3660))]);
+        assert_eq!(*r.coas.lock().unwrap(), vec![Some(3660)]);
 
         // A repeat of the same answer sends nothing more.
-        c.replies.lock().unwrap().push_back(Ok(cont(Some("2000k/5000k"), Some(3540))));
+        c.replies.lock().unwrap().push_back(Ok(cont(Some(3540))));
         a.accounting(acct("interim", 120)).await;
         assert_eq!(r.coas.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_speed_change_from_fair_use_is_pushed_once() {
-        let (a, c, r) = agent("fup", Arc::new(NoHints));
-        *c.auth.lock().unwrap() = Some(Ok(AuthorizeReply::Accept {
-            entitlement_id: "e1".into(),
-            attributes: vec![("Session-Timeout".into(), "86400".into()), ("Mikrotik-Rate-Limit".into(), "2000k/5000k".into())],
-        }));
-        a.authorize(auth_req()).await;
-        c.replies.lock().unwrap().push_back(Ok(cont(Some("250k/500k"), Some(86340))));
-        a.accounting(acct("interim", 60)).await;
-        assert_eq!(*r.coas.lock().unwrap(), vec![(Some("250k/500k".to_string()), None)]);
-        c.replies.lock().unwrap().push_back(Ok(cont(Some("250k/500k"), Some(86280))));
-        a.accounting(acct("interim", 120)).await;
-        assert_eq!(r.coas.lock().unwrap().len(), 1, "same speed again: no second CoA");
     }
 
     #[tokio::test]
@@ -502,12 +465,7 @@ mod tests {
         c.replies.lock().unwrap().push_back(Err(CentralError::Unreachable("down".into())));
         a.accounting(acct("interim", 60)).await;
         // On replay the platform says "disconnect" about the old event; the session is long gone.
-        c.replies.lock().unwrap().push_back(Ok(AccountingReply {
-            action: "disconnect".into(),
-            reason: Some("idle".into()),
-            rate_limit: None,
-            session_timeout_secs: None,
-        }));
+        c.replies.lock().unwrap().push_back(Ok(AccountingReply { action: "disconnect".into(), reason: Some("idle".into()), session_timeout_secs: None }));
         a.replay().await;
         assert_eq!(a.spool_depth(), 0);
         assert!(r.disconnects.lock().unwrap().is_empty() && r.coas.lock().unwrap().is_empty());

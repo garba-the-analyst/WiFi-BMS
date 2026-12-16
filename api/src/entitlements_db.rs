@@ -61,8 +61,6 @@ const SELECT: &str = "
            extract(epoch FROM activated_at)::bigint AS activated,
            extract(epoch FROM expires_at)::bigint   AS expires,
            remaining_active_seconds, remaining_bytes,
-           (fup_day - date '1970-01-01')            AS fup_day,
-           fup_bytes_today,
            extract(epoch FROM last_swap_at)::bigint AS last_swap
       FROM entitlements";
 
@@ -79,8 +77,6 @@ fn from_row(row: &PgRow) -> Result<Loaded> {
         expires_at: row.try_get::<Option<i64>, _>("expires")?.ok_or_else(|| AppError::Internal("entitlement has no expiry".into()))?,
         remaining_active_secs: row.try_get::<Option<i32>, _>("remaining_active_seconds")?.map(|v| v as u32),
         remaining_bytes: row.try_get::<Option<i64>, _>("remaining_bytes")?.map(|v| v as u64),
-        fup_day: row.try_get::<Option<i32>, _>("fup_day")?.map(i64::from),
-        fup_bytes_today: row.try_get::<i64, _>("fup_bytes_today")? as u64,
     };
     Ok(Loaded { id, ent, last_swap_at: row.try_get("last_swap")? })
 }
@@ -114,9 +110,7 @@ pub async fn save(conn: &mut PgConnection, l: &Loaded) -> Result<()> {
             expires_at = to_timestamp($4::bigint),
             remaining_active_seconds = $5,
             remaining_bytes = $6,
-            fup_day = CASE WHEN $7::int IS NULL THEN NULL ELSE date '1970-01-01' + $7::int END,
-            fup_bytes_today = $8,
-            last_swap_at = CASE WHEN $9::bigint IS NULL THEN NULL ELSE to_timestamp($9::bigint) END
+            last_swap_at = CASE WHEN $7::bigint IS NULL THEN NULL ELSE to_timestamp($7::bigint) END
           WHERE id = $1",
     )
     .bind(l.id)
@@ -125,8 +119,6 @@ pub async fn save(conn: &mut PgConnection, l: &Loaded) -> Result<()> {
     .bind(l.ent.expires_at)
     .bind(l.ent.remaining_active_secs.map(|v| v as i32))
     .bind(l.ent.remaining_bytes.map(|v| v as i64))
-    .bind(l.ent.fup_day.map(|v| v as i32))
-    .bind(l.ent.fup_bytes_today as i64)
     .bind(l.last_swap_at)
     .execute(conn)
     .await?;
@@ -168,8 +160,7 @@ pub async fn grant(conn: &mut PgConnection, tenant: Uuid, order_id: Uuid, plan_i
     Ok(id)
 }
 
-/// Seconds the site's local time is ahead of UTC (Lagos: 3600). Fair-use days
-/// reset at LOCAL midnight, so the meter needs this.
+/// Seconds the site's local time is ahead of UTC (Lagos: 3600).
 pub async fn site_tz_offset(conn: &mut PgConnection, site_id: Uuid) -> Result<i32> {
     let off: Option<i32> = sqlx::query_scalar(
         "SELECT extract(epoch FROM (now() AT TIME ZONE timezone) - (now() AT TIME ZONE 'UTC'))::int
