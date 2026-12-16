@@ -38,7 +38,11 @@
     </div>
     <p v-else-if="!loading && !error" class="muted">No plans are on sale right now.</p>
 
-    <form v-if="picked && !transfer" class="card stack" style="margin-top:16px" @submit.prevent>
+    <div v-if="noPaymentMethod" class="notice warn" style="margin:16px 0">
+      No payment method is set up for this site yet. Please ask the owner to add one, or buy an access code from staff.
+    </div>
+
+    <form v-if="picked && !transfer && !noPaymentMethod" class="card stack" style="margin-top:16px" @submit.prevent>
       <h2>Pay for {{ picked.name }}</h2>
       <div>
         <label for="phone">Your phone number</label>
@@ -51,8 +55,8 @@
       </div>
       <Notice :text="payError" kind="bad" />
       <div class="stack" v-if="!transfer">
-        <button class="btn block" type="button" :disabled="paying" @click="pay('transfer')">{{ paying === 'transfer' ? 'Getting your account…' : 'Pay ' + naira(picked.price_kobo) + ' by bank transfer' }}</button>
-        <button class="btn ghost block" type="button" :disabled="paying" @click="pay('card')">{{ paying === 'card' ? 'Opening secure card form…' : 'Pay by card' }}</button>
+        <button v-if="canPayByTransfer" class="btn block" type="button" :disabled="paying" @click="pay('transfer')">{{ paying === 'transfer' ? 'Getting your account…' : 'Pay by bank transfer' }}</button>
+        <button v-if="canPayByCard" class="btn ghost block" type="button" :disabled="paying" @click="pay('card')">{{ paying === 'card' ? 'Opening secure card form…' : 'Pay by card' }}</button>
         <p class="muted small" style="margin:0;text-align:center">Transfer from any bank or wallet app. Your card details are handled by a secure payment box and never stored here.</p>
       </div>
     </form>
@@ -64,7 +68,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { portal, config } from '../api'
 import { hotspot } from '../hotspot'
 import { naira, duration, bytes, speed, plausiblePhone } from '../format'
@@ -91,6 +95,12 @@ function describe(p) {
   parts.push('valid ' + duration(p.valid_seconds))
   return parts.join(' · ')
 }
+
+/// Which payment buttons to show, gated by what this site actually has configured.
+const payments = computed(() => site.value?.payments ?? { card: false, transfer: false })
+const canPayByCard = computed(() => payments.value.card === true)
+const canPayByTransfer = computed(() => payments.value.transfer === true)
+const noPaymentMethod = computed(() => !canPayByCard.value && !canPayByTransfer.value)
 
 onMounted(async () => {
   const slug = hotspot()?.site || cfg.site

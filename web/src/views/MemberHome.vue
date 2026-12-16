@@ -14,8 +14,11 @@
           <button v-for="a in amounts" :key="a" type="button" :class="{ on: amount === a }" @click="amount = a">{{ naira(a) }}</button>
         </div>
         <template v-if="!topTransfer">
-          <button class="btn block" style="margin-top:12px" :disabled="busy" @click="topup('transfer')">Add {{ naira(amount) }} by bank transfer</button>
-          <button class="btn ghost block" style="margin-top:8px" :disabled="busy" @click="topup('card')">Add by card</button>
+          <div v-if="noPaymentMethod" class="notice warn" style="margin:12px 0">
+            No payment method is set up for this site yet. Please ask the owner to add one.
+          </div>
+          <button v-if="canPayByTransfer" class="btn block" style="margin-top:12px" :disabled="busy" @click="topup('transfer')">Add {{ naira(amount) }} by bank transfer</button>
+          <button v-if="canPayByCard" class="btn ghost block" style="margin-top:8px" :disabled="busy" @click="topup('card')">Add by card</button>
         </template>
       </div>
       <div class="card" v-if="topTransfer"><TransferPay :reference="topRef" :transfer="topTransfer" @paid="topDone" @restart="topTransfer = null" /></div>
@@ -80,9 +83,15 @@ import { openCard } from '../pay'
 
 const cfg = config(), route = useRoute(), router = useRouter(), h = hotspot()
 const me = ref(null), plans = ref([]), devices = ref([])
+const site = ref(null)
 const loading = ref(true), busy = ref(false), error = ref(''), info = ref('')
 const amounts = [20000, 50000, 100000, 200000], amount = ref(50000)
 const agree = ref(false), swapping = ref(null), newMac = ref(''), claimCode = ref('')
+
+const payments = computed(() => site.value?.payments ?? { card: false, transfer: false })
+const canPayByCard = computed(() => payments.value.card === true)
+const canPayByTransfer = computed(() => payments.value.transfer === true)
+const noPaymentMethod = computed(() => !canPayByCard.value && !canPayByTransfer.value)
 const live = computed(() => me.value?.entitlements.some((e) => e.status === 'active' || e.status === 'pending'))
 
 function left(e) {
@@ -100,7 +109,9 @@ async function load() {
   try {
     if (!memberToken.get()) return router.replace('/member')
     await refresh()
-    plans.value = (await portal.plans(h?.site || cfg.site)).filter((p) => p.price_kobo > 0)
+    const slug = h?.site || cfg.site
+    plans.value = (await portal.plans(slug)).filter((p) => p.price_kobo > 0)
+    site.value = await portal.site(slug).catch(() => null)
     const ref = route.query.ref
     if (ref) await settleTopup(String(ref))
   } catch (e) { fail(e) } finally { loading.value = false }
