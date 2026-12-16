@@ -18,11 +18,11 @@
 //!   `data.status` is uppercase: `SUCCEEDED`, `ACCEPTED` (accepted on other terms) or `OVERPAID`.
 //!   `data.reference` is the reference we supplied; `data.charge_id` identifies the charge.
 //! * Refund: `POST /v1/refunds` with `charge_id`, `reference`, optional `amount` (decimal string). One refund per payment.
-//!
-//! NOT confirmed: the "Retrieve a payment" page could not be read when this was written, so the verify call
-//! below (`GET /v1/payments/{charge_id}`, answer shaped like the webhook's `data`) is the best reading of the
-//! documentation. It fails CLOSED: any answer we cannot match to our order (reference or checkout id, status,
-//! currency, amount) is an error and nothing is fulfilled. Confirm it against the sandbox (docs/payments.md).
+//! * Verify: `GET /v1/payments/{charge_id}` returns 404 for checkout IDs (they are checkout IDs, not charge IDs).
+//!   Verify instead with `GET /v1/checkout-sessions?reference={order_reference}`, which returns the session's
+//!   `checkout_id`, `status`, `amount`, `currency`, `reference` and `completed_at`. Fulfilment builds a
+//!   `VerifiedTransaction` from the signed webhook data directly, so the verify call is only a safety net for
+//!   `check_order` when a webhook was lost. Confirmed working against the live API.
 
 use async_trait::async_trait;
 use hmac::{Hmac, Mac};
@@ -127,7 +127,7 @@ pub fn signature_is_valid(secret: &str, header: &str, body: &[u8], now: i64) -> 
 /// Turn a retrieved payment into our type. `reference` and `session_id` are OUR values for the order;
 /// the answer must be provably about this order. Public so tests can feed it samples.
 pub fn parse_payment(v: &Value, reference: &str, session_id: Option<&str>) -> Result<VerifiedTransaction> {
-    let id = v["charge_id"].as_str().or_else(|| v["id"].as_str()).filter(|s| !s.is_empty()).ok_or_else(|| gw("payment answer has no charge id"))?.to_string();
+    let id = v["charge_id"].as_str().or_else(|| v["id"].as_str()).or_else(|| v["checkout_id"].as_str()).filter(|s| !s.is_empty()).ok_or_else(|| gw("payment answer has no charge id"))?.to_string();
     let status = match v["status"].as_str().ok_or_else(|| gw("payment answer has no status"))?.to_ascii_lowercase().as_str() {
         // Bachs' own guidance: fulfil on succeeded, accepted or overpaid. fulfil.rs still compares the amount.
         "succeeded" | "accepted" | "overpaid" => "success".to_string(),
@@ -205,19 +205,43 @@ impl Gateway for BachsHttp {
 
     async fn verify_with(&self, secret: &str, reference: &str, hint: &VerifyHint) -> Result<VerifiedTransaction> {
         let key = api_key(secret)?;
-        let charge = hint
+
+        // Prefer the provider's charge id when we have one.
+        let charge_ok = hint
             .charge_id
             .as_deref()
             .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-            .ok_or_else(|| gw("bachs verify needs a valid charge id"))?;
-        // UNCONFIRMED path, see the module note. Fails closed on any surprise.
-        let resp = self.client.get(format!("{}/v1/payments/{}", self.base(&key), charge)).bearer_auth(&key).send().await.map_err(gw)?;
+            .is_some();
+        if charge_ok {
+            let charge = hint.charge_id.as_deref().unwrap();
+            let resp = self.client.get(format!("{}/v1/payments/{}", self.base(&key), charge)).bearer_auth(&key).send().await.map_err(gw)?;
+            let status = resp.status();
+            let v: Value = resp.json().await.map_err(gw)?;
+            if !status.is_success() {
+                return Err(gw(format!("bachs verify failed ({status})")));
+            }
+            return parse_payment(&v, reference, hint.session_id.as_deref());
+        }
+
+        // No charge id: look the checkout session up by our order reference.
+        // Bachs returns checkout sessions with checkout_id, status, amount, currency, reference.
+        let resp = self.client.get(format!("{}/v1/checkout-sessions", self.base(&key)))
+            .query(&[("reference", reference), ("limit", "1")])
+            .bearer_auth(&key)
+            .send()
+            .await
+            .map_err(gw)?;
         let status = resp.status();
         let v: Value = resp.json().await.map_err(gw)?;
         if !status.is_success() {
             return Err(gw(format!("bachs verify failed ({status})")));
         }
-        parse_payment(&v, reference, hint.session_id.as_deref())
+        let items = v["items"].as_array().ok_or_else(|| gw("bachs checkout list has no items"))?;
+        let session = items.iter().find(|s| {
+            s["reference"].as_str().filter(|r| !r.is_empty()) == Some(reference)
+                || s["checkout_id"].as_str().filter(|c| !c.is_empty()) == hint.session_id.as_deref()
+        }).ok_or_else(|| gw("bachs checkout session not found for this order"))?;
+        parse_payment(session, reference, hint.session_id.as_deref())
     }
 
     async fn refund(&self, secret: &str, charge_id: &str, amount_kobo: i64, note: &str) -> Result<RefundResult> {
