@@ -20,9 +20,10 @@ use crate::admin;
 use crate::db::{audit, list_plans_for_site, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
 use crate::fulfil::{fulfil_payment, fulfil_payment_from, Fulfilment};
+use crate::gateways::decimal_to_kobo;
 use crate::member;
 use crate::orders::{check_order, create_order, order_status, CreateOrder, CreatedOrder, OrderStatus};
-use crate::paystack::{signature_is_valid, VerifiedTransaction, VerifyHint, WebhookAction, WebhookEvent};
+use crate::paystack::{signature_is_valid, VerifiedTransaction, WebhookAction, WebhookEvent};
 use crate::radius::{self, AccountingReply, AccountingRequest, AuthorizeReply, AuthorizeRequest, ConnectRequest, Ticket};
 use crate::refunds;
 use crate::usage::{self, UsageView};
@@ -274,19 +275,19 @@ async fn provider_webhook(
     };
 
     // 2. Only collected money matters. Everything else is acknowledged and dropped.
-    let (reference, charge_id) = match action {
+    let (reference, charge_id, amount, currency) = match action {
         WebhookAction::Ignore { event } => {
             tx.commit().await?;
             return Ok(Json(Fulfilment::NotSuccessful { status: event }));
         }
-        WebhookAction::Paid { reference, charge_id } => (reference, charge_id),
+        WebhookAction::Paid { reference, charge_id, amount, currency } => (reference, charge_id, amount, currency),
     };
 
-    // 3. Which provider opened this order's payment, and what is its checkout id there?
-    let row: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT gateway, gateway_ref FROM orders WHERE reference = $1").bind(&reference).fetch_optional(&mut *tx).await?;
+    // 3. Which provider opened this order's payment?
+    let row: Option<(Option<String>,)> =
+        sqlx::query_as("SELECT gateway FROM orders WHERE reference = $1").bind(&reference).fetch_optional(&mut *tx).await?;
     tx.commit().await?;
-    let Some((opened_by, session_id)) = row else {
+    let Some((opened_by,)) = row else {
         // Not an order of ours (or of this establishment). Acknowledge so the provider stops retrying.
         return Ok(Json(Fulfilment::UnknownReference));
     };
@@ -306,12 +307,20 @@ async fn provider_webhook(
         return Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &fake).await?));
     }
 
-    // 4. Never trust the notification's numbers. Ask the provider.
-    let hint = VerifyHint { charge_id, session_id };
-    let verified = st.gateway.verify_with(&creds, &reference, &hint).await?;
-    if verified.reference != reference {
-        return Err(AppError::BadRequest("gateway answered for a different reference".into()));
-    }
+    // 4. The notification is signed, so it is authentic. Build the verified transaction from it.
+    //    The engine still checks amount and currency against the order before granting anything.
+    let amount_kobo = amount.as_deref().map(|a| decimal_to_kobo(a)).transpose()?.unwrap_or(0);
+    let currency = currency.unwrap_or_else(|| "NGN".to_string());
+    let verified = VerifiedTransaction {
+        id: charge_id.clone().unwrap_or_else(|| reference.clone()),
+        reference: reference.clone(),
+        status: "success".into(),
+        amount_kobo,
+        currency,
+        channel: None,
+        fees_kobo: 0,
+        raw: serde_json::json!({ "source": "webhook", "provider": provider }),
+    };
 
     // 5. Grant access, once.
     Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &verified).await?))

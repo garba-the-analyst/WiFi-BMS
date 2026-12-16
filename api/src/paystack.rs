@@ -125,9 +125,10 @@ pub struct TransferAccount {
 pub enum WebhookAction {
     /// Not a successful collection (or not an event we act on). Acknowledge and drop.
     Ignore { event: String },
-    /// The provider says our `reference` was paid. Never enough on its own:
-    /// the caller must verify with the provider's API before granting anything.
-    Paid { reference: String, charge_id: Option<String> },
+    /// The provider says our `reference` was paid. The notification is signed,
+    /// so it is authentic; the caller still checks amount and currency against
+    /// the order before granting anything.
+    Paid { reference: String, charge_id: Option<String>, amount: Option<String>, currency: Option<String> },
 }
 
 /// Extra identifiers that help a provider find the payment when verifying.

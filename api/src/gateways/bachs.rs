@@ -260,7 +260,12 @@ impl Gateway for BachsHttp {
         let Some(reference) = d["reference"].as_str().filter(|r| !r.is_empty()) else {
             return Ok(WebhookAction::Ignore { event: "collection.succeeded (no reference)".into() });
         };
-        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: d["charge_id"].as_str().map(str::to_string) })
+        Ok(WebhookAction::Paid {
+            reference: reference.to_string(),
+            charge_id: d["charge_id"].as_str().map(str::to_string),
+            amount: d["amount"].as_str().map(str::to_string),
+            currency: d["currency"].as_str().map(str::to_string),
+        })
     }
 }
 
@@ -283,7 +288,7 @@ mod tests {
     fn a_fresh_correctly_signed_event_is_accepted() {
         let g = BachsHttp::new();
         let a = g.parse_webhook(CREDS, &signed(now_unix(), PAID), PAID.as_bytes()).unwrap();
-        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("ch_1".into()) });
+        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("ch_1".into()), amount: Some("500.00".into()), currency: Some("NGN".into()) });
     }
 
     #[test]

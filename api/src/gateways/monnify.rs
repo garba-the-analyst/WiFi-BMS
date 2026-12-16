@@ -295,7 +295,9 @@ impl Gateway for MonnifyHttp {
             return Ok(WebhookAction::Ignore { event });
         }
         let reference = d["paymentReference"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| AppError::BadRequest("event has no paymentReference".into()))?;
-        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: d["transactionReference"].as_str().map(str::to_string) })
+        let amount = d["amountPaid"].as_str().map(str::to_string).or_else(|| d["amountPaid"].as_number().map(|n| n.to_string()));
+        let currency = d["currency"].as_str().map(str::to_string);
+        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: d["transactionReference"].as_str().map(str::to_string), amount, currency })
     }
 }
 
@@ -318,7 +320,7 @@ mod tests {
         let g = MonnifyHttp::new();
         assert_eq!(
             g.parse_webhook(CREDS, &signed(PAID), PAID.as_bytes()).unwrap(),
-            WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("MNFY|1".into()) }
+            WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("MNFY|1".into()), amount: Some("500".into()), currency: Some("NGN".into()) }
         );
     }
 

@@ -200,7 +200,9 @@ impl Gateway for KorapayHttp {
             return Ok(WebhookAction::Ignore { event });
         }
         let reference = d["reference"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| AppError::BadRequest("event has no reference".into()))?;
-        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: d["payment_reference"].as_str().map(str::to_string) })
+        let amount = d["amount"].as_str().map(str::to_string).or_else(|| d["amount"].as_number().map(|n| n.to_string()));
+        let currency = d["currency"].as_str().map(str::to_string);
+        Ok(WebhookAction::Paid { reference: reference.to_string(), charge_id: d["payment_reference"].as_str().map(str::to_string), amount, currency })
     }
 }
 
@@ -223,7 +225,7 @@ mod tests {
     #[test]
     fn a_signed_notification_is_accepted() {
         let a = KorapayHttp::new().parse_webhook(CREDS, &signed(PAID), PAID.as_bytes()).unwrap();
-        assert_eq!(a, WebhookAction::Paid { reference: "ord_ABCDEFGH".into(), charge_id: Some("KPY-1".into()) });
+        assert_eq!(a, WebhookAction::Paid { reference: "ord_ABCDEFGH".into(), charge_id: Some("KPY-1".into()), amount: Some("500".into()), currency: None });
     }
 
     #[test]

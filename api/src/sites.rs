@@ -9,11 +9,14 @@
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sqlx::Row;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 use crate::admin::{authenticate, Perm};
 use crate::db::{audit, tenant_id_by_slug, tenant_tx};
 use crate::error::{AppError, Result};
+use crate::gateways::{label, supports_transfer, PROVIDERS};
 use crate::AppState;
 
 const STATUSES: &[&str] = &["planned", "active", "maintenance", "retired"];
@@ -34,8 +37,46 @@ pub async fn public_info(st: &AppState, tenant_slug: &str, site: &str) -> Result
     .bind(site)
     .fetch_optional(&mut *tx)
     .await?;
+    // Which payment methods this site can actually offer right now. The portal uses this to show
+    // only the buttons that will work; a provider with no key is never offered, whatever its switch says.
+    let rows =
+        sqlx::query("SELECT provider, enabled, priority, (creds_enc <> '') AS has_creds FROM tenant_gateways WHERE tenant_id = $1").bind(tenant).fetch_all(&mut *tx).await?;
+    let paystack_set: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tenant_secrets WHERE tenant_id = $1)").bind(tenant).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    v.ok_or(AppError::NotFound)
+
+    let mut by_provider: HashMap<String, (bool, bool, i32)> = HashMap::new();
+    for r in &rows {
+        let provider: String = r.try_get("provider")?;
+        by_provider.insert(provider, (r.try_get("has_creds")?, r.try_get("enabled")?, r.try_get("priority")?));
+    }
+    let mut active: Vec<(&str, i32)> = Vec::new();
+    for p in PROVIDERS {
+        let (configured, enabled, priority) = match by_provider.get(p) {
+            Some((has_creds, enabled, priority)) => (*has_creds, *enabled, *priority),
+            None if p == "paystack" => (paystack_set, true, 1),
+            None => (false, true, 10),
+        };
+        if configured && enabled {
+            active.push((p, priority));
+        }
+    }
+    active.sort_by_key(|(_, priority)| *priority);
+    let card_provider = active.first().map(|(p, _)| label(p));
+    let transfer_provider = active.iter().find(|(p, _)| supports_transfer(p)).map(|(p, _)| label(p));
+
+    let Some(mut v) = v else { return Err(AppError::NotFound) };
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert(
+            "payments".into(),
+            json!({
+                "card": card_provider.is_some(),
+                "transfer": transfer_provider.is_some(),
+                "card_provider": card_provider,
+                "transfer_provider": transfer_provider,
+            }),
+        );
+    }
+    Ok(v)
 }
 
 /// Every site with its details and how it is doing. Every staff role may look (it feeds the site switcher).
