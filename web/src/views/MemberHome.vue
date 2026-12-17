@@ -26,7 +26,7 @@
       <div class="card stack" v-if="h">
         <h2>Connect this device</h2>
         <p class="muted small" style="margin:0">Uses a plan from your account on this phone.</p>
-        <label class="check"><input type="checkbox" v-model="agree" /><span>I accept the <a href="/terms.html" target="_blank" rel="noopener">terms of use</a>.</span></label>
+        <label class="check"><input type="checkbox" v-model="agree" /><span>I accept the <a href="/terms.html" target="_blank" rel="noopener">terms of use</a> and have read the <a href="/privacy.html" target="_blank" rel="noopener">privacy policy</a>.</span></label>
         <button class="btn block" :disabled="busy || !live" @click="connect">{{ live ? 'Connect now' : 'Buy a plan below first' }}</button>
       </div>
 

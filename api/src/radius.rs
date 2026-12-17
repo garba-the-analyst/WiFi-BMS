@@ -96,7 +96,7 @@ pub struct Ticket {
 }
 
 pub const TICKET_TTL_SECS: i64 = 120;
-pub const TERMS_VERSION: &str = "2026-11";
+pub const TERMS_VERSION: &str = "2026-12";
 
 /// Guest sign-in by access code.
 pub async fn connect_with_code(state: &AppState, tenant_slug: &str, headers: &HeaderMap, ip: Option<&str>, req: ConnectRequest) -> Result<Ticket> {
