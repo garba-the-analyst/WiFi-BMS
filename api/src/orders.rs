@@ -91,13 +91,7 @@ pub async fn open_for(
                 // bank transfer (Bachs): the customer pays into a one-off account number on that page.
                 // Its error (or the plain "not available" when nobody can do either) reaches the portal.
                 let i = open_transfer_checkout(state, tenant, active, intent).await?;
-                Ok(Opening {
-                    provider: i.provider,
-                    gateway_ref: i.gateway_ref,
-                    authorization_url: i.authorization_url,
-                    transfer: None,
-                    pay_method: "transfer",
-                })
+                Ok(Opening { provider: i.provider, gateway_ref: i.gateway_ref, authorization_url: i.authorization_url, transfer: None, pay_method: "transfer" })
             }
             Err(e) => Err(e),
         }

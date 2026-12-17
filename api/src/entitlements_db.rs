@@ -61,7 +61,8 @@ const SELECT: &str = "
            extract(epoch FROM activated_at)::bigint AS activated,
            extract(epoch FROM expires_at)::bigint   AS expires,
            remaining_active_seconds, remaining_bytes,
-           extract(epoch FROM last_swap_at)::bigint AS last_swap
+           extract(epoch FROM last_swap_at)::bigint AS last_swap,
+           extract(epoch FROM last_active_at)::bigint AS last_active
       FROM entitlements";
 
 fn from_row(row: &PgRow) -> Result<Loaded> {
@@ -77,6 +78,7 @@ fn from_row(row: &PgRow) -> Result<Loaded> {
         expires_at: row.try_get::<Option<i64>, _>("expires")?.ok_or_else(|| AppError::Internal("entitlement has no expiry".into()))?,
         remaining_active_secs: row.try_get::<Option<i32>, _>("remaining_active_seconds")?.map(|v| v as u32),
         remaining_bytes: row.try_get::<Option<i64>, _>("remaining_bytes")?.map(|v| v as u64),
+        last_active_at: row.try_get("last_active")?,
     };
     Ok(Loaded { id, ent, last_swap_at: row.try_get("last_swap")? })
 }
@@ -110,7 +112,8 @@ pub async fn save(conn: &mut PgConnection, l: &Loaded) -> Result<()> {
             expires_at = to_timestamp($4::bigint),
             remaining_active_seconds = $5,
             remaining_bytes = $6,
-            last_swap_at = CASE WHEN $7::bigint IS NULL THEN NULL ELSE to_timestamp($7::bigint) END
+            last_swap_at = CASE WHEN $7::bigint IS NULL THEN NULL ELSE to_timestamp($7::bigint) END,
+            last_active_at = CASE WHEN $8::bigint IS NULL THEN NULL ELSE to_timestamp($8::bigint) END
           WHERE id = $1",
     )
     .bind(l.id)
@@ -120,6 +123,7 @@ pub async fn save(conn: &mut PgConnection, l: &Loaded) -> Result<()> {
     .bind(l.ent.remaining_active_secs.map(|v| v as i32))
     .bind(l.ent.remaining_bytes.map(|v| v as i64))
     .bind(l.last_swap_at)
+    .bind(l.ent.last_active_at)
     .execute(conn)
     .await?;
     Ok(())

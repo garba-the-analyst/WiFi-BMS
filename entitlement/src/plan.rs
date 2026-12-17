@@ -42,6 +42,11 @@ pub struct Plan {
     pub active_threshold_bytes: u64,
     /// A device with no active minutes for this long is disconnected.
     pub idle_timeout_secs: u32,
+    /// Abandonment rule for short passes: once the purchase has started, this many seconds with no active
+    /// minute (the device is gone, not merely quiet) ends it for good. `None` = never (day, week and month
+    /// passes simply run to the end of their window). Missing in older stored plans, which means `None`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub abandon_after_secs: Option<u32>,
 }
 
 /// Why a plan definition is not valid.
