@@ -339,6 +339,7 @@ fn sample_plan() -> entitlement::Plan {
         swap_cooldown_secs: 86_400,
         active_threshold_bytes: 20_480,
         idle_timeout_secs: 300,
+        abandon_after_secs: None,
     }
 }
 

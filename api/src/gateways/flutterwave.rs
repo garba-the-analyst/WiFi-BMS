@@ -241,7 +241,16 @@ mod tests {
     fn a_notification_with_the_right_hash_is_accepted() {
         let g = FlutterwaveHttp::new();
         let a = g.parse_webhook(CREDS, &headers("my-long-random-hash"), PAID.as_bytes()).unwrap();
-        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("1163068".into()), amount: Some("500".into()), currency: Some("NGN".into()), session_id: None });
+        assert_eq!(
+            a,
+            WebhookAction::Paid {
+                reference: "ord_A".into(),
+                charge_id: Some("1163068".into()),
+                amount: Some("500".into()),
+                currency: Some("NGN".into()),
+                session_id: None
+            }
+        );
     }
 
     #[test]

@@ -90,6 +90,7 @@ pub fn apply_usage(ent: &mut Entitlement, session: &mut SessionState, sample: Us
 
     // Idle tracking.
     if active {
+        ent.last_active_at = Some(now);
         session.idle_secs = 0;
     } else {
         session.idle_secs = session.idle_secs.saturating_add(sample.interval_secs);
