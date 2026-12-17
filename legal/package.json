@@ -1,0 +1,8 @@
+{
+  "name": "wifi-bms-legal",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Builds the Terms of Use and Privacy Policy as a Word document and as static pages for the portal, from one source (content.mjs).",
+  "scripts": { "build": "node build.mjs" },
+  "dependencies": { "docx": "9.5.0" }
+}

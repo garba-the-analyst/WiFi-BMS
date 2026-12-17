@@ -10,7 +10,7 @@
         <label for="code">Access code</label>
         <input id="code" v-model="code" class="mono" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD2345" maxlength="20" required />
       </div>
-      <label class="check"><input type="checkbox" v-model="agree" /><span>I accept the <a href="/terms.html" target="_blank" rel="noopener">terms of use</a>. My device details are recorded for security.</span></label>
+      <label class="check"><input type="checkbox" v-model="agree" /><span>I accept the <a href="/terms.html" target="_blank" rel="noopener">terms of use</a> and have read the <a href="/privacy.html" target="_blank" rel="noopener">privacy policy</a>. My device details are recorded for security.</span></label>
       <Notice :text="error" kind="bad" />
       <Notice v-if="done" kind="ok" text="Connecting…" />
       <button class="btn block" :disabled="busy || !h">{{ busy ? 'Checking…' : 'Connect' }}</button>

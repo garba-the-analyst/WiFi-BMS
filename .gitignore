@@ -14,3 +14,4 @@ deploy/*.local.json
 *.key
 node_modules/
 web/dist/
+legal/out/
