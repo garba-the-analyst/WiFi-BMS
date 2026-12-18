@@ -109,7 +109,7 @@ describe('speed', () => {
   it('converts kbps to bytes per second', () => {
     expect(speed(0)).toBe('0 Bps')
     expect(speed(8)).toBe('1 KBps')
-    expect(speed(2000)).toBe('0.2 MBps')
+    expect(speed(2000)).toBe('250 KBps')
     expect(speed(8000)).toBe('1 MBps')
     expect(speed(-5)).toBe('0 Bps')
     expect(speed(undefined)).toBe('0 Bps')
