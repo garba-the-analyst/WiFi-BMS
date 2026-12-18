@@ -113,12 +113,12 @@ impl World {
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn open(addr: std::net::SocketAddr, slug: &str, origin: Option<&str>) -> Result<Ws, tokio_tungstenite::tungstenite::Error> {
+async fn open(addr: std::net::SocketAddr, slug: &str, origin: Option<&str>) -> Result<Ws, Box<tokio_tungstenite::tungstenite::Error>> {
     let mut req = format!("ws://{addr}/v1/t/{slug}/admin/live").into_client_request().unwrap();
     if let Some(o) = origin {
         req.headers_mut().insert("origin", o.parse().unwrap());
     }
-    tokio_tungstenite::connect_async(req).await.map(|(ws, _)| ws)
+    tokio_tungstenite::connect_async(req).await.map(|(ws, _)| ws).map_err(Box::new)
 }
 
 /// Next JSON text message of type `t`, within `secs`.
