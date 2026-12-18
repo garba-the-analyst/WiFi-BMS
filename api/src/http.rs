@@ -23,7 +23,7 @@ use crate::fulfil::{fulfil_payment, fulfil_payment_from, Fulfilment};
 use crate::gateways::decimal_to_kobo;
 use crate::member;
 use crate::orders::{check_order, create_order, order_status, CreateOrder, CreatedOrder, OrderStatus};
-use crate::paystack::{signature_is_valid, VerifiedTransaction, WebhookAction, WebhookEvent};
+use crate::paystack::{signature_is_valid, VerifiedTransaction, VerifyHint, WebhookAction, WebhookEvent};
 use crate::radius::{self, AccountingReply, AccountingRequest, AuthorizeReply, AuthorizeRequest, ConnectRequest, Ticket};
 use crate::refunds;
 use crate::usage::{self, UsageView};
@@ -299,7 +299,7 @@ async fn provider_webhook(
             None => None,
         },
     };
-    let Some((opened_by, _)) = row else {
+    let Some((opened_by, stored_ref)) = row else {
         // Not an order of ours (or of this establishment). Acknowledge so the provider stops retrying.
         return Ok(Json(Fulfilment::UnknownReference));
     };
@@ -319,20 +319,32 @@ async fn provider_webhook(
         return Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &fake).await?));
     }
 
-    // 4. The notification is signed, so it is authentic. Build the verified transaction from it.
-    //    The engine still checks amount and currency against the order before granting anything.
-    let amount_kobo = amount.as_deref().map(decimal_to_kobo).transpose()?.unwrap_or(0);
-    let currency = currency.unwrap_or_else(|| "NGN".to_string());
-    let verified = VerifiedTransaction {
-        id: charge_id.clone().unwrap_or_else(|| reference.clone()),
-        reference: reference.clone(),
-        status: "success".into(),
-        amount_kobo,
-        currency,
-        channel: None,
-        fees_kobo: 0,
-        raw: serde_json::json!({ "source": "webhook", "provider": provider }),
+    // 4. Never trust the notification's numbers alone: ask the provider. If that
+    //    lookup is unavailable but the signed notification itself carries amount and
+    //    currency, fall back to those (the signature is verified, and the engine
+    //    still compares them with the order before granting anything).
+    let hint = VerifyHint { charge_id: charge_id.clone(), session_id: session_from_event.or(stored_ref) };
+    let verified = match st.gateway.verify_with(&creds, &reference, &hint).await {
+        Ok(v) => v,
+        Err(e) => {
+            let Some(amount_str) = amount.as_deref() else { return Err(e) };
+            let Ok(amount_kobo) = decimal_to_kobo(amount_str) else { return Err(e) };
+            tracing::warn!(provider = %provider, error = %e, "provider verification failed; falling back to signed webhook data");
+            VerifiedTransaction {
+                id: charge_id.clone().unwrap_or_else(|| reference.clone()),
+                reference: reference.clone(),
+                status: "success".into(),
+                amount_kobo,
+                currency: currency.clone().unwrap_or_else(|| "NGN".to_string()),
+                channel: None,
+                fees_kobo: 0,
+                raw: serde_json::json!({ "source": "webhook", "provider": provider }),
+            }
+        }
     };
+    if verified.reference != reference {
+        return Err(AppError::BadRequest("gateway answered for a different reference".into()));
+    }
 
     // 5. Grant access, once.
     Ok(Json(fulfil_payment_from(&st.pool, tenant, &provider, &verified).await?))
