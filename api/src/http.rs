@@ -271,9 +271,7 @@ async fn provider_webhook(
             tx.commit().await?;
             return Ok(Json(Fulfilment::NotSuccessful { status: event }));
         }
-        WebhookAction::Paid { reference, charge_id, amount, currency, session_id } => {
-            (reference, charge_id, amount, currency, session_id)
-        }
+        WebhookAction::Paid { reference, charge_id, amount, currency, session_id } => (reference, charge_id, amount, currency, session_id),
     };
 
     // 3. Which provider opened this order's payment, and what is its checkout id there?

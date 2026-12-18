@@ -39,8 +39,10 @@ pub async fn public_info(st: &AppState, tenant_slug: &str, site: &str) -> Result
     .await?;
     // Which payment methods this site can actually offer right now. The portal uses this to show
     // only the buttons that will work; a provider with no key is never offered, whatever its switch says.
-    let rows =
-        sqlx::query("SELECT provider, enabled, priority, (creds_enc <> '') AS has_creds FROM tenant_gateways WHERE tenant_id = $1").bind(tenant).fetch_all(&mut *tx).await?;
+    let rows = sqlx::query("SELECT provider, enabled, priority, (creds_enc <> '') AS has_creds FROM tenant_gateways WHERE tenant_id = $1")
+        .bind(tenant)
+        .fetch_all(&mut *tx)
+        .await?;
     let paystack_set: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM tenant_secrets WHERE tenant_id = $1)").bind(tenant).fetch_one(&mut *tx).await?;
     tx.commit().await?;
 

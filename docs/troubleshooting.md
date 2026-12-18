@@ -469,6 +469,54 @@ Other things that look like "slow internet":
 * the main EAPs being offline, leaving customers on the router's weaker built-in radio (or on
   a 2.4 GHz band). Power/uplink the EAPs first, and prefer the 5 GHz SSID.
 
+## 16. A payment page (Bachs, Flutterwave, ...) does not load on the captive portal
+
+**What happens.** The customer taps "Pay by card", the browser is sent to the provider's hosted page, and the
+page never loads or times out. Our own pages (bank transfer, Paystack card box) are not affected.
+
+**Why.** A customer who has not logged in can only reach what the hotspot walled garden allows. Two things
+break this:
+
+1. The provider's checkout host is not in the walled garden at all (it is often not the same name as its API,
+   for example a separate checkout or CDN host).
+2. On a router in `home` device-mode, host-name entries (`dst-host=*.bachs.io`) show as **inactive**
+   (section 9), so even a correct entry does nothing. IP entries do work.
+
+**Find the real host** (VPS):
+```
+docker compose exec db psql -U postgres wifibms -c \
+  "select gateway, authorization_url from orders where gateway='bachs' order by created_at desc limit 3;"
+```
+The host in `authorization_url` is the page the customer is sent to. If there is no row, the order never got a
+checkout address: open **Payment gateways**, press **Test keys** on Bachs, and read the answer (a rejected key
+or a wrong sandbox/live key is the other common cause; sandbox keys start `sk_sandbox_`).
+
+**Allow it by address** (works in home device-mode):
+```
+deploy/walled-garden-ips.sh <checkout-host> <api-host> > /tmp/wg.rsc   # on any machine with DNS
+```
+Paste `/tmp/wg.rsc` into the router terminal. Check with `/ip hotspot walled-garden ip print where comment=bms-pay`.
+Re-run it when the page stops loading again, because CDN addresses change. The durable fix is the router's
+device-mode `advanced` (physical reset within 5 minutes, see section 9), after which the `dst-host` lines in
+`deploy/routeros-hotspot.rsc` work and no refresh is needed.
+
+**Quick test from a phone that has not logged in:** open the `authorization_url` host in the phone browser. If it
+loads, the walled garden is fine and the problem is the key or the order; if not, it is the walled garden.
+
+## 17. How vouchers count time (and when they end)
+
+| Pass | Counts | Ends when |
+|---|---|---|
+| Hourly (connected time under a day) | Only minutes the device really used (at least 20 KB that minute). Idle and away time is free. | The connected minutes are used up, **or** the device has had no active minute for the plan's away limit (default 1 hour), **or** its validity window (default 24 h from first use) closes. |
+| Daily / weekly / monthly | Wall-clock window from the first connection (1 / 7 / 30 days). | The window closes. Being away never ends it. The router also enforces the end with a session timeout. |
+| Data plan | Bytes used. | The bytes run out or the window closes. |
+
+The "away limit" is set per plan (**Plans**, field "Ends if the device stays away"): blank = automatic (1 hour for
+hourly, none for the rest), a number of hours, or 0 = never. A device that goes quiet while still connected is
+disconnected after 5 minutes (the idle timeout) and the away clock then runs from its last active minute.
+Unused minutes of an abandoned pass are forfeited, not refunded. The background sweep (every few minutes) marks
+abandoned passes expired so the admin screens agree; reconnecting is refused immediately either way.
+
 ## Quick triage checklist
 
 1. `systemctl is-active freeradius site-agent`

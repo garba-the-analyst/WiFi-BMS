@@ -153,11 +153,12 @@ pub struct Duration {
 impl Duration {
     pub fn seconds(&self) -> Result<i64> {
         let unit = match self.unit.as_str() {
+            "minute" => 60,
             "hour" => 3600,
             "day" => 86_400,
             "week" => 7 * 86_400,
             "month" => 30 * 86_400,
-            _ => return Err(AppError::BadRequest("unit must be hour, day, week or month".into())),
+            _ => return Err(AppError::BadRequest("unit must be minute, hour, day, week or month".into())),
         };
         if self.count == 0 || self.count > 1200 {
             return Err(AppError::BadRequest("the number must be between 1 and 1200".into()));
@@ -325,6 +326,7 @@ mod tests {
     #[test]
     fn durations_convert_and_are_bounded() {
         assert_eq!(Duration { unit: "hour".into(), count: 2 }.seconds().unwrap(), 7200);
+        assert_eq!(Duration { unit: "minute".into(), count: 30 }.seconds().unwrap(), 1800, "a 30-minute plan");
         assert_eq!(Duration { unit: "month".into(), count: 1 }.seconds().unwrap(), 30 * 86_400);
         assert!(Duration { unit: "year".into(), count: 1 }.seconds().is_err());
         assert!(Duration { unit: "day".into(), count: 0 }.seconds().is_err());

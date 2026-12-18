@@ -265,11 +265,7 @@ impl Gateway for BachsHttp {
         let key = api_key(secret)?;
 
         // Prefer the provider's charge id when we have one.
-        let charge_ok = hint
-            .charge_id
-            .as_deref()
-            .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-            .is_some();
+        let charge_ok = hint.charge_id.as_deref().filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')).is_some();
         if charge_ok {
             let charge = hint.charge_id.as_deref().unwrap();
             let resp = self.client.get(format!("{}/v1/payments/{}", self.base(&key), charge)).bearer_auth(&key).send().await.map_err(gw)?;
@@ -283,7 +279,9 @@ impl Gateway for BachsHttp {
 
         // No charge id: look the checkout session up by our order reference.
         // Bachs returns checkout sessions with checkout_id, status, amount, currency, reference.
-        let resp = self.client.get(format!("{}/v1/checkout-sessions", self.base(&key)))
+        let resp = self
+            .client
+            .get(format!("{}/v1/checkout-sessions", self.base(&key)))
             .query(&[("reference", reference), ("limit", "1")])
             .bearer_auth(&key)
             .send()
@@ -295,10 +293,13 @@ impl Gateway for BachsHttp {
             return Err(gw(format!("bachs verify failed ({status}): {}", err_detail(&v))));
         }
         let items = v["items"].as_array().ok_or_else(|| gw("bachs checkout list has no items"))?;
-        let session = items.iter().find(|s| {
-            s["reference"].as_str().filter(|r| !r.is_empty()) == Some(reference)
-                || s["checkout_id"].as_str().filter(|c| !c.is_empty()) == hint.session_id.as_deref()
-        }).ok_or_else(|| gw("bachs checkout session not found for this order"))?;
+        let session = items
+            .iter()
+            .find(|s| {
+                s["reference"].as_str().filter(|r| !r.is_empty()) == Some(reference)
+                    || s["checkout_id"].as_str().filter(|c| !c.is_empty()) == hint.session_id.as_deref()
+            })
+            .ok_or_else(|| gw("bachs checkout session not found for this order"))?;
         parse_payment(session, reference, hint.session_id.as_deref())
     }
 
@@ -346,25 +347,21 @@ impl Gateway for BachsHttp {
         }
         match event.as_str() {
             // The money signal.
-            "collection.succeeded" if matches!(d["status"].as_str(), Some("SUCCEEDED" | "ACCEPTED" | "OVERPAID")) => {
-                Ok(WebhookAction::Paid {
-                    reference: reference.clone(),
-                    charge_id: d["charge_id"].as_str().map(str::to_string),
-                    amount: d["amount"].as_str().map(str::to_string),
-                    currency: d["currency"].as_str().map(str::to_string),
-                    session_id: checkout_id.clone(),
-                })
-            }
+            "collection.succeeded" if matches!(d["status"].as_str(), Some("SUCCEEDED" | "ACCEPTED" | "OVERPAID")) => Ok(WebhookAction::Paid {
+                reference: reference.clone(),
+                charge_id: d["charge_id"].as_str().map(str::to_string),
+                amount: d["amount"].as_str().map(str::to_string),
+                currency: d["currency"].as_str().map(str::to_string),
+                session_id: checkout_id.clone(),
+            }),
             // The same payment, announced from the checkout side; either may arrive first.
-            "checkout.completed" if d["payment_status"].as_str() == Some("paid") && d["charge"]["id"].as_str().is_some() => {
-                Ok(WebhookAction::Paid {
-                    reference: reference.clone(),
-                    charge_id: d["charge"]["id"].as_str().map(str::to_string),
-                    amount: None,
-                    currency: None,
-                    session_id: checkout_id.clone(),
-                })
-            }
+            "checkout.completed" if d["payment_status"].as_str() == Some("paid") && d["charge"]["id"].as_str().is_some() => Ok(WebhookAction::Paid {
+                reference: reference.clone(),
+                charge_id: d["charge"]["id"].as_str().map(str::to_string),
+                amount: None,
+                currency: None,
+                session_id: checkout_id.clone(),
+            }),
             _ => Ok(WebhookAction::Ignore { event }),
         }
     }
@@ -389,7 +386,16 @@ mod tests {
     fn a_fresh_correctly_signed_event_is_accepted() {
         let g = BachsHttp::new();
         let a = g.parse_webhook(CREDS, &signed(now_unix(), PAID), PAID.as_bytes()).unwrap();
-        assert_eq!(a, WebhookAction::Paid { reference: "ord_A".into(), charge_id: Some("ch_1".into()), amount: Some("500.00".into()), currency: Some("NGN".into()), session_id: Some("chk_1".into()) });
+        assert_eq!(
+            a,
+            WebhookAction::Paid {
+                reference: "ord_A".into(),
+                charge_id: Some("ch_1".into()),
+                amount: Some("500.00".into()),
+                currency: Some("NGN".into()),
+                session_id: Some("chk_1".into())
+            }
+        );
     }
 
     #[test]
