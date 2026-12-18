@@ -37,7 +37,7 @@
           <div><label for="sc">How many codes</label><input id="sc" v-model.number="s.count" type="number" min="1" max="50" required /></div>
         </div>
         <label class="check"><input v-model="s.ends" type="checkbox" /> Stops working after a set time</label>
-        <div v-if="s.ends" class="row" style="flex-wrap:nowrap;max-width:300px"><input v-model.number="s.count_n" type="number" min="1" aria-label="Amount" /><select v-model="s.unit" aria-label="Unit"><option v-for="u in ['hour', 'day', 'week', 'month']" :key="u" :value="u">{{ u }}s</option></select></div>
+        <div v-if="s.ends" class="row" style="flex-wrap:nowrap;max-width:300px"><input v-model.number="s.count_n" type="number" min="1" aria-label="Amount" /><select v-model="s.unit" aria-label="Unit"><option v-for="u in ['minute', 'hour', 'day', 'week', 'month']" :key="u" :value="u">{{ u }}s</option></select></div>
         <Notice :text="sErr" kind="bad" />
         <button class="btn" :disabled="busy">Create voucher{{ s.count > 1 ? 's' : '' }}</button>
       </form>

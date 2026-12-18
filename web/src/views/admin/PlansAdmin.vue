@@ -64,7 +64,7 @@ import { can } from '../../session'
 import { naira, duration, planSummary } from '../../format'
 import Notice from '../../components/Notice.vue'
 
-const units = ['hour', 'day', 'week', 'month']
+const units = ['minute', 'hour', 'day', 'week', 'month']
 const kinds = [
   { id: 'time', label: 'Time', help: 'Counts only while the customer is actually online, then expires. Good for hourly, daily, weekly and monthly plans.' },
   { id: 'data', label: 'Data', help: 'A data allowance (GB) that expires after the chosen period, whichever comes first.' },
@@ -76,8 +76,8 @@ const plans = ref([]), sites = ref([]), form = ref(null), busy = ref(false), err
 
 /** A stored number of seconds back into the biggest whole unit that divides it, for editing. */
 function toUnit(s) {
-  for (const [u, n] of [['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600]]) if (s && s % n === 0) return { count: s / n, unit: u }
-  return { count: Math.max(1, Math.round((s || 3600) / 3600)), unit: 'hour' }
+  for (const [u, n] of [['month', 2592000], ['week', 604800], ['day', 86400], ['hour', 3600], ['minute', 60]]) if (s && s % n === 0) return { count: s / n, unit: u }
+  return { count: Math.max(1, Math.round((s || 3600) / 60)), unit: 'minute' }
 }
 async function load() { try { [plans.value, sites.value] = await Promise.all([admin.plans(), admin.sites()]) } catch (e) { error.value = e.message } }
 const picks = (p) => Object.fromEntries(sites.value.map((s) => { const x = (p?.sites || []).find((y) => y.site_id === s.id); return [s.id, { on: !!x, price: x && x.price_kobo != null ? x.price_kobo / 100 : '' }] }))

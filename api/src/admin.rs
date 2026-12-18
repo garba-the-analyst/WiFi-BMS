@@ -878,6 +878,14 @@ mod tests {
         assert_eq!(range_of(None).unwrap().0, "7 days");
     }
     #[test]
+    fn a_thirty_minute_plan_is_30_active_minutes_usable_for_a_day() {
+        let mut p = plan("time");
+        p.duration = Some(crate::vouchers::Duration { unit: "minute".into(), count: 30 });
+        assert_eq!(normalise_plan(&p).unwrap(), (Some(1800), Some(86_400)));
+        assert_eq!(abandon_rule(&p, Some(1800)).unwrap(), Some(3_600), "and it ends if the device is gone for an hour");
+    }
+
+    #[test]
     fn the_away_rule_defaults_to_an_hour_for_short_passes_only() {
         let mk = |kind: &str, away: Option<i32>| PlanIn {
             name: "x".into(),
