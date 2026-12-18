@@ -15,11 +15,11 @@ export const operator = {
   brand: 'Waste2Light Wi-Fi',
   site: 'wifi.waste2light.com',
   // ---- fill these in (they are the facts only the business knows) ----
-  legalName: '', // e.g. the registered company or business name
-  registration: '', // CAC registration number (RC / BN)
-  address: '', // registered or main business address, Minna, Niger State
-  email: '', // an address that is read: it receives privacy requests and complaints
-  phone: '', // support line (also shown on the portal as supportPhone)
+  legalName: 'Waste2light Ltd', // e.g. the registered company or business name
+  registration: 'RC 7249433', // CAC registration number (RC / BN)
+  address: 'No 39 Mypa Junction, Bosso, Minna, Niger State', // registered or main business address, Minna, Niger State
+  email: 'admin@waste2light.com', // an address that is read: it receives privacy requests and complaints
+  phone: '08134392943', // support line (also shown on the portal as supportPhone)
   ndpcStatus: '', // e.g. "registered with the NDPC as a data controller of major importance (ref ...)" or "not required to register"
   dpo: '', // name or title of the person responsible for data protection (may be the owner)
 };
