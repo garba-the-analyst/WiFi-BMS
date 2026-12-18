@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { naira, bytes, duration, clock, plausiblePhone, safeHotspotLink, mixHex, isHexColour, planSummary, ago, roleLabel, signalQuality, kindLabel, bps } from './format'
+import { naira, bytes, duration, clock, plausiblePhone, safeHotspotLink, mixHex, isHexColour, planSummary, ago, roleLabel, signalQuality, kindLabel, bps, speed } from './format'
 
 describe('format', () => {
   it('shows naira from kobo', () => {
@@ -94,14 +94,24 @@ describe('device wording', () => {
 })
 
 describe('bps', () => {
-  it('quotes speeds like an ISP', () => {
-    expect(bps(0)).toBe('0 bps')
-    expect(bps(950)).toBe('950 bps')
-    expect(bps(12_500)).toBe('13 kbps')
-    expect(bps(2_400_000)).toBe('2.4 Mbps')
-    expect(bps(250_000_000)).toBe('250 Mbps')
-    expect(bps(1_250_000_000)).toBe('1.25 Gbps')
-    expect(bps(-5)).toBe('0 bps')
-    expect(bps(undefined)).toBe('0 bps')
+  it('quotes speeds in bytes per second', () => {
+    expect(bps(0)).toBe('0 Bps')
+    expect(bps(1000)).toBe('1 KBps')
+    expect(bps(2_000_000)).toBe('2 MBps')
+    expect(bps(250_000_000)).toBe('250 MBps')
+    expect(bps(1_250_000_000)).toBe('1.25 GBps')
+    expect(bps(-5)).toBe('0 Bps')
+    expect(bps(undefined)).toBe('0 Bps')
+  })
+})
+
+describe('speed', () => {
+  it('converts kbps to bytes per second', () => {
+    expect(speed(0)).toBe('0 Bps')
+    expect(speed(8)).toBe('1 KBps')
+    expect(speed(2000)).toBe('0.2 MBps')
+    expect(speed(8000)).toBe('1 MBps')
+    expect(speed(-5)).toBe('0 Bps')
+    expect(speed(undefined)).toBe('0 Bps')
   })
 })

@@ -114,11 +114,19 @@ export function signalQuality(dbm) {
 export const KIND_LABELS = { router: 'Router', ap: 'Access point', cpe: 'Radio link', switch: 'Switch', controller: 'Controller', other: 'Device' }
 export const kindLabel = (k) => KIND_LABELS[k] || k
 
-/** Bits per second, the way internet speeds are quoted: 950 -> "950 bps", 2_400_000 -> "2.4 Mbps". */
+/** Bytes per second: 2_000_000 -> "2 MBps", 250_000_000 -> "238.4 MBps". */
 export function bps(v) {
   v = Math.max(0, Number(v) || 0)
-  if (v >= 1e9) return +(v / 1e9).toFixed(2) + ' Gbps'
-  if (v >= 1e6) return +(v / 1e6).toFixed(v >= 1e8 ? 0 : 1) + ' Mbps'
-  if (v >= 1e3) return Math.round(v / 1e3) + ' kbps'
-  return Math.round(v) + ' bps'
+  if (v >= 1e9) return +(v / 1e9).toFixed(2) + ' GBps'
+  if (v >= 1e6) return +(v / 1e6).toFixed(v >= 1e8 ? 0 : 2) + ' MBps'
+  if (v >= 1e3) return Math.round(v / 1e3) + ' KBps'
+  return Math.round(v) + ' Bps'
+}
+
+/** Kilobits per second to megabytes per second: 2000 -> "0.2 MBps", 8000 -> "1 MBps". */
+export function speed(kbps) {
+  const k = Math.max(0, Number(kbps) || 0)
+  if (k >= 8000) return +(k / 8000).toFixed(1) + ' MBps'
+  if (k >= 8) return Math.round(k / 8) + ' KBps'
+  return Math.round(k * 125) + ' Bps'
 }

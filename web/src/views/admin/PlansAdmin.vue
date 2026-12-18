@@ -87,8 +87,8 @@ function soldAt(p) {
 function edit(p) {
   formError.value = ''; info.value = ''
   form.value = p
-    ? { id: p.id, name: p.name, kind: p.kind, price: p.price_kobo / 100, dur: toUnit(p.active_seconds || 3600), gb: p.data_bytes ? +(p.data_bytes / 1024 ** 3).toFixed(2) : 1, valid: toUnit(p.valid_seconds), devices: p.device_limit, cooldownH: p.swap_cooldown_s / 3600, description: p.description || '', everywhere: !(p.sites && p.sites.length), picked: picks(p) }
-    : { id: null, name: '', kind: 'time', price: 200, dur: { count: 1, unit: 'day' }, gb: 5, valid: { count: 1, unit: 'day' }, devices: 1, cooldownH: 24, description: '', everywhere: true, picked: picks(null) }
+    ? { id: p.id, name: p.name, kind: p.kind, price: p.price_kobo / 100, dur: toUnit(p.active_seconds || 3600), gb: p.data_bytes ? +(p.data_bytes / 1024 ** 3).toFixed(2) : 1, valid: toUnit(p.valid_seconds), devices: p.device_limit, cooldownH: p.swap_cooldown_s / 3600, down: p.down_kbps ? p.down_kbps / 8000 : 2, up: p.up_kbps ? p.up_kbps / 8000 : 2, description: p.description || '', everywhere: !(p.sites && p.sites.length), picked: picks(p) }
+    : { id: null, name: '', kind: 'time', price: 200, dur: { count: 1, unit: 'day' }, gb: 5, valid: { count: 1, unit: 'day' }, devices: 1, cooldownH: 24, down: 2, up: 2, description: '', everywhere: true, picked: picks(null) }
 }
 const plural = (d) => `${d.count} ${d.unit}${d.count === 1 ? '' : 's'}`
 const preview = computed(() => {

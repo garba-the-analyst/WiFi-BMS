@@ -87,7 +87,7 @@
 import { ref, reactive, computed, watch, onMounted, onUnmounted } from 'vue'
 import { admin, currentSite } from '../../api'
 import { can } from '../../session'
-import { ago, when, bytes, duration, signalQuality, kindLabel, KIND_LABELS } from '../../format'
+import { ago, when, bytes, duration, signalQuality, kindLabel, KIND_LABELS, speed } from '../../format'
 import Chart from '../../components/Chart.vue'
 import Notice from '../../components/Notice.vue'
 
@@ -115,7 +115,7 @@ const facts = computed(() => {
   return [
     ['Address', d.ip], ['Hardware address', d.mac], ['Firmware', d.firmware], ['Linked to', d.peer], ['Last heard', when(d.last_seen_at)],
     ['Online for', d.uptime_s != null ? duration(d.uptime_s) : null], ['Signal', n(d.signal_dbm, ' dBm')], ['Noise', n(d.noise_dbm, ' dBm')],
-    ['Link quality', n(d.link_quality_pct, '%')], ['Speed (send / receive)', d.tx_mbps != null || d.rx_mbps != null ? `${n(d.tx_mbps ?? 0, '', 0)} / ${n(d.rx_mbps ?? 0, ' Mbps', 0)}` : null],
+    ['Link quality', n(d.link_quality_pct, '%')], ['Speed (send / receive)', d.tx_mbps != null || d.rx_mbps != null ? speed((d.tx_mbps ?? 0) * 1000) + ' / ' + speed((d.rx_mbps ?? 0) * 1000) : null],
     ['Channel', d.channel], ['Radio busy', n(d.util_pct, '%')], ['CPU', n(d.cpu_pct, '%')], ['Memory', n(d.mem_pct, '%')],
     ['Response time', n(d.latency_ms, ' ms', 1)], ['Packets lost', n(d.loss_pct, '%')],
   ].filter((r) => r[1] != null && r[1] !== '')
