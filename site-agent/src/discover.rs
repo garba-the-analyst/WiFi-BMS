@@ -749,9 +749,20 @@ async fn rest(t: &RouterOsTarget, client: &reqwest::Client, path: &str) -> Resul
     resp.json::<Value>().await.map_err(|e| format!("unreadable answer: {e}"))
 }
 
-/// What the router says is on the network, as candidates. A table the router will not give is skipped; only a
-/// router that answers nothing at all is an error.
-pub async fn read_candidates(t: &RouterOsTarget) -> Result<Vec<Candidate>, String> {
+/// Is this device connected right now: it answered this round's ping, or it announced itself on the
+/// neighbour list this round. A remembered device that no longer answers (unplugged, powered off, or only
+/// seeded by a hotspot bypass entry) is not reported until it comes back, so the device list only ever
+/// shows gear that is actually there.
+pub fn is_connected(r: &DeviceReport, neighbour_macs: &HashSet<String>, neighbour_ips: &HashSet<String>) -> bool {
+    r.reachable
+        || r.mac.as_ref().map(|m| neighbour_macs.contains(&m.to_ascii_lowercase())).unwrap_or(false)
+        || r.ip.as_ref().map(|i| neighbour_ips.contains(i)).unwrap_or(false)
+}
+
+/// What the router says is on the network, as candidates, plus the MACs and addresses the neighbour list
+/// itself announced this round (live beacons, as opposed to table entries that can linger). A table the
+/// router will not give is skipped; only a router that answers nothing at all is an error.
+pub async fn read_candidates(t: &RouterOsTarget) -> Result<(Vec<Candidate>, HashSet<String>, HashSet<String>), String> {
     let client = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(Duration::from_secs(6)).build().map_err(|e| e.to_string())?;
     let (neighbors, arp, leases, hosts, bindings) = tokio::join!(
         rest(t, &client, "ip/neighbor"),
@@ -766,14 +777,17 @@ pub async fn read_candidates(t: &RouterOsTarget) -> Result<Vec<Candidate>, Strin
     let empty = json!([]);
     let (customers, bypassed) = hotspot_split(hosts.as_ref().unwrap_or(&empty), bindings.as_ref().unwrap_or(&empty));
     let router_host = t.url.split("//").nth(1).unwrap_or(&t.url).split([':', '/']).next().unwrap_or("").to_string();
-    let mut all = from_neighbors(neighbors.as_ref().unwrap_or(&empty));
+    let neighbours = from_neighbors(neighbors.as_ref().unwrap_or(&empty));
+    let neighbour_macs: HashSet<String> = neighbours.iter().filter_map(|c| c.mac.clone()).collect();
+    let neighbour_ips: HashSet<String> = neighbours.iter().filter_map(|c| c.ip.clone()).collect();
+    let mut all = neighbours;
     all.extend(from_arp_and_leases(arp.as_ref().unwrap_or(&empty), leases.as_ref().unwrap_or(&empty), &customers));
     all.extend(bypassed);
     let mut merged = merge_candidates(all);
     merged.retain(|c| c.ip.as_deref() != Some(router_host.as_str()) && c.ip.as_deref().map(is_private).unwrap_or(true));
     // A customer's phone is never gear, whatever else it looks like.
     merged.retain(|c| c.strength == Some(Strength::Strong) && c.identity.is_some() || c.mac.as_ref().map(|m| !customers.contains(m)).unwrap_or(true));
-    Ok(merged)
+    Ok((merged, neighbour_macs, neighbour_ips))
 }
 
 fn now_s() -> i64 {
@@ -785,9 +799,11 @@ pub fn registry_path(spool_path: &str) -> PathBuf {
     Path::new(spool_path).with_file_name("devices-found.json")
 }
 
-/// One discovery round: find, identify, remember, health-check. Returns a report for every device known.
+/// One discovery round: find, identify, remember, health-check. Returns a report for every device that is
+/// connected this round (see `is_connected`); remembered devices that are dark are kept in memory, not
+/// reported, until they come back.
 pub async fn run_round(t: &RouterOsTarget, registry_file: &Path, listed_ips: &HashSet<String>) -> Result<Vec<DeviceReport>, String> {
-    let cands = read_candidates(t).await?;
+    let (cands, neighbour_macs, neighbour_ips) = read_candidates(t).await?;
     let now = now_s();
     let mut reg = Registry::load(registry_file);
 
@@ -817,7 +833,9 @@ pub async fn run_round(t: &RouterOsTarget, registry_file: &Path, listed_ips: &Ha
     reg.forget_old(now);
     reg.save(registry_file);
 
-    // Health of everything known (this is what makes an unplugged device show OFFLINE instead of disappearing).
+    // Health of everything known. Only connected devices are reported: a device that no longer answers and
+    // was not neighbour-sighted this round drops out of the report (its memory stays, so it reappears by
+    // itself when it comes back).
     let mut checks: JoinSet<DeviceReport> = JoinSet::new();
     for k in reg.devices.clone() {
         checks.spawn(async move {
@@ -833,6 +851,7 @@ pub async fn run_round(t: &RouterOsTarget, registry_file: &Path, listed_ips: &Ha
         out.push(r);
     }
     out.sort_by(|a, b| a.key.cmp(&b.key));
+    out.retain(|r| is_connected(r, &neighbour_macs, &neighbour_ips));
     infer_peers(&mut out);
     Ok(out.into_iter().filter(|r| r.ip.as_ref().map(|i| !listed_ips.contains(i)).unwrap_or(true)).collect())
 }
@@ -1069,5 +1088,22 @@ mod tests {
     #[test]
     fn the_memory_file_sits_next_to_the_queue() {
         assert_eq!(registry_path("/var/lib/site-agent/spool.jsonl"), PathBuf::from("/var/lib/site-agent/devices-found.json"));
+    }
+
+    #[test]
+    fn only_connected_devices_are_reported() {
+        let macs: HashSet<String> = ["aa:bb:cc:dd:ee:01".into()].into_iter().collect();
+        let ips: HashSet<String> = ["192.168.88.21".into()].into_iter().collect();
+        let mk = |reachable: bool, mac: Option<&str>, ip: Option<&str>| DeviceReport {
+            reachable,
+            mac: mac.map(str::to_string),
+            ip: ip.map(str::to_string),
+            ..Default::default()
+        };
+        assert!(is_connected(&mk(true, None, None), &macs, &ips), "answered this round's ping");
+        assert!(is_connected(&mk(false, Some("AA:BB:CC:DD:EE:01"), None), &macs, &ips), "neighbour-sighted by MAC, case-insensitive");
+        assert!(is_connected(&mk(false, None, Some("192.168.88.21")), &macs, &ips), "neighbour-sighted by address");
+        assert!(!is_connected(&mk(false, Some("aa:bb:cc:dd:ee:99"), Some("10.20.0.11")), &macs, &ips), "only seeded by a bypass entry and no probe answered");
+        assert!(!is_connected(&mk(false, None, None), &macs, &ips), "remembered only, nothing answered");
     }
 }

@@ -95,12 +95,15 @@ That list needs a controller.
 With the `routeros` block set, the agent finds the network gear **by itself**: new access points, radios (including devices
 behind the far end of a point-to-point link), switches, anything on the site network. Plug it in and it appears on the Devices
 page within a minute or two. For each device it records model, firmware (when the device reveals it), kind and name, and keeps
-checking it, so one that goes dark shows **offline** rather than vanishing (forgotten after 30 days unseen).
+checking it. One that stops answering stops being reported (its row goes **offline** and is forgotten after
+30 days unseen) and reappears by itself when it answers or announces itself again; a device that has never
+answered is not listed at all.
 
 How it knows: the router's neighbour list (MikroTik/CDP/LLDP), its hotspot bypass list, ARP and DHCP; then SNMP `public`
 (sysDescr/sysName) and the device's web-page title. Ordinary customers are never listed.
 Firmware is shown only if the device says it: switch on read-only SNMP (community `public`) on TP-Link radios/APs/switches
-once if the firmware column is empty. Peer pairing of radios is not inferred. A device you list by hand always wins over its
+once if the firmware column is empty. Radios of a point-to-point link are paired when their names share a stem
+(e.g. “North hub” / “North remote”) or when exactly two unpaired radios of a kind remain. A device you list by hand always wins over its
 discovered copy. Turn off with `"no_discover": true`. Memory file: `devices-found.json` beside the offline queue.
 
 ### When something is flagged
