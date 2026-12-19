@@ -177,17 +177,20 @@ pub fn signature_v1_is_valid(secret: &str, timestamp: &str, signature: &str, bod
 /// Turn a retrieved payment into our type. `reference` and `session_id` are OUR values for the order;
 /// the answer must be provably about this order. Public so tests can feed it samples.
 pub fn parse_payment(v: &Value, reference: &str, session_id: Option<&str>) -> Result<VerifiedTransaction> {
-    // The retrieve-payment object names it `payment_id`; webhook-shaped answers use `charge_id`.
+    // The retrieve-payment object names it `payment_id`; webhook-shaped answers use `charge_id`;
+    // a checkout-session answer has only `checkout_id`.
     let id = v["charge_id"]
         .as_str()
         .or_else(|| v["payment_id"].as_str())
         .or_else(|| v["id"].as_str())
+        .or_else(|| v["checkout_id"].as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| gw("payment answer has no charge id"))?
         .to_string();
     let status = match v["status"].as_str().ok_or_else(|| gw("payment answer has no status"))?.to_ascii_lowercase().as_str() {
-        // Bachs' own guidance: fulfil on succeeded, accepted or overpaid. fulfil.rs still compares the amount.
-        "succeeded" | "accepted" | "overpaid" => "success".to_string(),
+        // Bachs' own guidance: fulfil on succeeded, accepted or overpaid. A checkout session that has been
+        // paid reads "completed" (or "paid"); fulfil.rs still compares the amount.
+        "succeeded" | "accepted" | "overpaid" | "completed" | "paid" => "success".to_string(),
         other => other.to_string(),
     };
     // Prove the payment belongs to this order: either it names our reference, or it names the checkout we opened.
@@ -488,6 +491,19 @@ mod tests {
         // Underpaid-then-accepted: what arrived is what counts, so fulfilment can refuse a short payment.
         let short = json!({ "payment_id": "ch_s", "status": "accepted", "amount": "500.00", "amount_paid": "450.00", "currency": "NGN", "reference": "ord_A" });
         assert_eq!(parse_payment(&short, "ord_A", None).unwrap().amount_kobo, 45_000);
+
+        // The checkout-session shape (what check_order polls by reference): only checkout_id, status "completed".
+        let session = json!({
+            "checkout_id": "chk_9", "status": "completed", "amount": "400.00", "currency": "NGN",
+            "reference": "ord_A", "completed_at": "2026-12-19T15:39:54Z",
+        });
+        let t = parse_payment(&session, "ord_A", Some("chk_9")).unwrap();
+        assert_eq!((t.id.as_str(), t.status.as_str(), t.amount_kobo), ("chk_9", "success", 40_000));
+        // An unpaid session must not read as paid.
+        let open = json!({
+            "checkout_id": "chk_9", "status": "open", "amount": "400.00", "currency": "NGN", "reference": "ord_A",
+        });
+        assert_ne!(parse_payment(&open, "ord_A", Some("chk_9")).unwrap().status, "success");
     }
 
     #[test]

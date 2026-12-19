@@ -89,6 +89,9 @@ const site = ref(null)
 const loading = ref(true), busy = ref(false), error = ref(''), info = ref('')
 const amounts = [20000, 50000, 100000, 200000], amount = ref(50000)
 const agree = ref(false), swapping = ref(null), newMac = ref(''), claimCode = ref('')
+// The site this device actually came through (from the hotspot redirect), not the portal default:
+// wallet purchases and connect tickets are bound to it, and the router rejects tickets for another site.
+const siteSlug = h?.site || cfg.site
 
 const payments = computed(() => site.value?.payments ?? { card: false, transfer: false })
 const canPayByCard = computed(() => payments.value.card === true)
@@ -111,7 +114,7 @@ async function load() {
   try {
     if (!memberToken.get()) return router.replace('/member')
     await refresh()
-    const slug = h?.site || cfg.site
+    const slug = siteSlug
     plans.value = (await portal.plans(slug)).filter((p) => p.price_kobo > 0)
     site.value = await portal.site(slug).catch(() => null)
     const ref = route.query.ref
@@ -135,19 +138,19 @@ async function act(fn, ok) {
 const topTransfer = ref(null), topRef = ref('')
 async function topDone() { topTransfer.value = null; await refresh(); info.value = live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.' }
 const topup = (method) => act(async () => {
-  const r = await member.topup(amount.value, method)
+  const r = await member.topup(amount.value, method, undefined, siteSlug)
   if (r.transfer) { topRef.value = r.reference; topTransfer.value = r.transfer; return }
   const done = await openCard(r.authorization_url)
   if (done !== 'redirected') await settleTopup(r.reference)
 })
 /// "Pay and get it": pay only what the plan is short of; the plan is bought the moment the money arrives.
 const getIt = (p) => act(async () => {
-  const r = await member.topup(0, canPayByTransfer.value ? 'transfer' : 'card', p.id)
+  const r = await member.topup(0, canPayByTransfer.value ? 'transfer' : 'card', p.id, siteSlug)
   if (r.transfer) { topRef.value = r.reference; topTransfer.value = r.transfer; return }
   const done = await openCard(r.authorization_url)
   if (done !== 'redirected') await settleTopup(r.reference)
 })
-const buy = (p) => act(() => member.buy(p.id), p.name + ' bought.')
+const buy = (p) => act(() => member.buy(p.id, siteSlug), p.name + ' bought.')
 const claim = () => act(async () => { const r = await member.claim(claimCode.value); claimCode.value = ''; info.value = r.moved + ' plan(s) added.' })
 const swap = () => act(async () => { await member.swap({ entitlement_id: swapping.value.entitlement_id, old_device_id: swapping.value.device_id, new_mac: newMac.value }); swapping.value = null; newMac.value = '' }, 'Device replaced.')
 async function connect() {
@@ -155,7 +158,7 @@ async function connect() {
   if (!agree.value) { error.value = 'Please accept the terms to continue.'; return }
   busy.value = true
   try {
-    const t = await member.connect({ mac: h.mac, accept_terms: true })
+    const t = await member.connect({ site: siteSlug, mac: h.mac, accept_terms: true })
     if (!loginAtRouter(t)) error.value = 'We could not reach the Wi-Fi router from here. Reconnect to the Wi-Fi and try again.'
   } catch (e) { fail(e) } finally { busy.value = false }
 }
