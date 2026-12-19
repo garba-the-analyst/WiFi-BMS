@@ -183,13 +183,16 @@ pub async fn fulfil_payment_from(pool: &PgPool, tenant: Uuid, provider: &str, tx
             serde_json::json!({ "gateway_transaction": tx_data.id, "amount_kobo": amount, "account_id": account }),
         )
         .await?;
-        // "Pay and get it": the top-up was made for one plan, so buy it now, in the same commit. If that cannot
-        // happen (the plan was switched off meanwhile), the money simply stays in the wallet.
+        // "Pay and get it": the top-up was made for one plan, so buy it now, in the same commit. The purchase
+        // issues a voucher (entitlement on a fresh access code, stamped on this order so the status page can
+        // show it), not a plan on the account. If that cannot happen (the plan was switched off meanwhile),
+        // the money simply stays in the wallet.
         if let Some(plan_id) = order.try_get::<Option<Uuid>, _>("auto_plan_id")? {
             let site_id: Uuid = order.try_get("site_id")?;
             let mut sp = sqlx::Connection::begin(&mut *tx).await?;
             match crate::member::buy_in_tx(&mut sp, tenant, account, site_id, plan_id).await {
                 Ok(b) => {
+                    sqlx::query("UPDATE orders SET access_code_id = $2 WHERE id = $1").bind(order_id).bind(b.access_code_id).execute(&mut *sp).await?;
                     audit(
                         &mut sp,
                         tenant,
@@ -197,7 +200,7 @@ pub async fn fulfil_payment_from(pool: &PgPool, tenant: Uuid, provider: &str, tx
                         None,
                         "wallet.auto_purchase",
                         Some(("order", &order_id_text)),
-                        serde_json::json!({ "plan_id": plan_id, "entitlement": b.entitlement }),
+                        serde_json::json!({ "plan_id": plan_id, "entitlement": b.entitlement, "voucher_access_code_id": b.access_code_id }),
                     )
                     .await?;
                     sp.commit().await?;
@@ -292,7 +295,7 @@ async fn insert_payment(conn: &mut sqlx::PgConnection, tenant: Uuid, order_id: U
 
 /// Insert a fresh guest code, retrying on the (very unlikely) clash with an
 /// existing one for this tenant.
-async fn create_access_code(conn: &mut sqlx::PgConnection, tenant: Uuid, phone: Option<&str>) -> Result<(Uuid, String)> {
+pub(crate) async fn create_access_code(conn: &mut sqlx::PgConnection, tenant: Uuid, phone: Option<&str>) -> Result<(Uuid, String)> {
     for _ in 0..8 {
         let code = new_access_code();
         let row = sqlx::query(

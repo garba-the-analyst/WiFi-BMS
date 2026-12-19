@@ -253,9 +253,18 @@ async fn topup_credits_once_and_buying_debits_and_grants() {
     let (s, v) = w.call("POST", "/wallet/buy", Some(&token), Some(json!({ "site": "site-1", "plan_id": w.plan_id }))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["balance_kobo"], 40000);
+    // Every wallet purchase issues a voucher: the entitlement belongs to the code, not the account.
+    let code = v["access_code"].as_str().unwrap().to_string();
+    assert_eq!(code.replace(' ', "").len(), 8, "a voucher code was issued: {code}");
+    let (_, me) = w.call("GET", "/me", Some(&token), None).await;
+    assert_eq!(me["entitlements"].as_array().unwrap().len(), 0, "not on the account until claimed");
+    assert_eq!(me["balance_kobo"], 40000);
+    // Claiming the voucher moves the plan into the account.
+    let (s, v) = w.call("POST", "/claim", Some(&token), Some(json!({ "code": code }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["moved"], json!(1), "{v}");
     let (_, me) = w.call("GET", "/me", Some(&token), None).await;
     assert_eq!(me["entitlements"].as_array().unwrap().len(), 1);
-    assert_eq!(me["balance_kobo"], 40000);
 }
 
 #[tokio::test]
@@ -348,8 +357,12 @@ async fn a_member_gets_a_ticket_and_a_second_device_must_swap_with_cooldown() {
     let Some(w) = world().await else { return };
     let token = w.register("08011110011").await;
     w.credit(&token, 20000).await;
-    let (s, _) = w.call("POST", "/wallet/buy", Some(&token), Some(json!({ "site": "site-1", "plan_id": w.plan_id }))).await;
-    assert_eq!(s, StatusCode::OK);
+    let (s, v) = w.call("POST", "/wallet/buy", Some(&token), Some(json!({ "site": "site-1", "plan_id": w.plan_id }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // The purchase issued a voucher: claim it into the account before connecting as a member.
+    let (s, v) = w.call("POST", "/claim", Some(&token), Some(json!({ "code": v["access_code"] }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["moved"], json!(1), "{v}");
 
     let (s, _) = w.call("POST", "/connect", Some(&token), Some(json!({ "site": "site-1", "mac": "A4:83:E7:12:34:56" }))).await;
     assert_eq!(s, StatusCode::BAD_REQUEST, "terms must be accepted");
@@ -418,7 +431,7 @@ async fn paying_for_a_plan_buys_it_the_moment_the_money_arrives() {
     assert!(asked >= 10_000, "at least the minimum top-up, never the browser's number: {asked}");
     let tx = VerifiedTransaction {
         id: "t-auto".into(),
-        reference,
+        reference: reference.clone(),
         status: "success".into(),
         amount_kobo: asked,
         currency: "NGN".into(),
@@ -430,7 +443,26 @@ async fn paying_for_a_plan_buys_it_the_moment_the_money_arrives() {
     // A repeated notification must not buy a second plan.
     assert!(matches!(fulfil_payment(&w.state.pool, w.tenant, &tx).await.unwrap(), Fulfilment::AlreadyProcessed));
     let (_, me) = w.call("GET", "/me", Some(&token), None).await;
-    assert_eq!(me["entitlements"].as_array().unwrap().len(), 1, "the plan is already in the account, no second step");
+    assert_eq!(me["entitlements"].as_array().unwrap().len(), 0, "the plan is a voucher, not yet on the account");
     let price: i64 = sqlx::query_scalar("SELECT price_kobo FROM plans WHERE id = $1").bind(w.plan_id).fetch_one(&w.admin).await.unwrap();
     assert_eq!(me["balance_kobo"].as_i64().unwrap(), asked - price, "only the plan's price left the wallet");
+    // The top-up order carries the voucher, and the entitlement belongs to it.
+    let code: String = sqlx::query_scalar("SELECT c.code FROM orders o JOIN access_codes c ON c.id = o.access_code_id WHERE o.reference = $1")
+        .bind(&reference)
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(code.replace(' ', "").len(), 8, "a voucher was issued on the top-up: {code}");
+    let on_code: i64 = sqlx::query_scalar("SELECT count(*) FROM entitlements WHERE access_code_id IS NOT NULL AND tenant_id = $1")
+        .bind(w.tenant)
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    assert_eq!(on_code, 1);
+    // Claiming it moves the plan into the account.
+    let (s, v) = w.call("POST", "/claim", Some(&token), Some(json!({ "code": code }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["moved"], json!(1), "{v}");
+    let (_, me) = w.call("GET", "/me", Some(&token), None).await;
+    assert_eq!(me["entitlements"].as_array().unwrap().len(), 1, "claimed into the account");
 }

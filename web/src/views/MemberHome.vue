@@ -23,6 +23,16 @@
       </div>
       <div class="card" v-if="topTransfer"><TransferPay :reference="topRef" :transfer="topTransfer" @paid="topDone" @restart="topTransfer = null" /></div>
 
+      <div class="card stack" v-if="voucher">
+        <h2>Your {{ voucher.plan }} voucher</h2>
+        <p class="muted small" style="margin:0">Keep it safe: anyone with this code can use this plan. Connect this device with it, or add it to your account.</p>
+        <div class="code" aria-label="Access code">{{ voucher.code }}</div>
+        <div class="row">
+          <router-link class="btn grow" :to="{ path: '/connect', query: { code: voucher.code } }">Connect this device</router-link>
+          <button class="btn ghost grow" type="button" :disabled="busy" @click="claimVoucher">Add to my account</button>
+        </div>
+      </div>
+
       <div class="card stack" v-if="h">
         <h2>Connect this device</h2>
         <p class="muted small" style="margin:0">Uses a plan from your account on this phone.</p>
@@ -89,6 +99,7 @@ const site = ref(null)
 const loading = ref(true), busy = ref(false), error = ref(''), info = ref('')
 const amounts = [20000, 50000, 100000, 200000], amount = ref(50000)
 const agree = ref(false), swapping = ref(null), newMac = ref(''), claimCode = ref('')
+const voucher = ref(null)
 // The site this device actually came through (from the hotspot redirect), not the portal default:
 // wallet purchases and connect tickets are bound to it, and the router rejects tickets for another site.
 const siteSlug = h?.site || cfg.site
@@ -125,7 +136,10 @@ async function settleTopup(ref) {
   info.value = 'Confirming your top-up…'
   for (let i = 0; i < 20; i++) {
     const s = await portal.orderStatus(ref)
-    if (s.status === 'provisioned' || s.status === 'paid') { await refresh(); info.value = live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.'; return router.replace('/member/home') }
+    if (s.status === 'provisioned' || s.status === 'paid') {
+      if (s.access_code) { voucher.value = { code: s.access_code, plan: s.plan }; info.value = 'Plan bought. Your voucher is below.'; await refresh(); return router.replace('/member/home') }
+      await refresh(); info.value = live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.'; return router.replace('/member/home')
+    }
     if (s.status === 'failed' || s.status === 'expired') { info.value = ''; error.value = 'The top-up did not go through. You have not been charged.'; return }
     await new Promise((r) => setTimeout(r, 3000))
   }
@@ -136,7 +150,12 @@ async function act(fn, ok) {
   try { await fn(); if (ok) info.value = ok; await refresh() } catch (e) { fail(e) } finally { busy.value = false }
 }
 const topTransfer = ref(null), topRef = ref('')
-async function topDone() { topTransfer.value = null; await refresh(); info.value = live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.' }
+async function topDone() {
+  topTransfer.value = null
+  try { const s = await portal.orderStatus(topRef.value); if (s.access_code) voucher.value = { code: s.access_code, plan: s.plan } } catch { /* optional */ }
+  await refresh(); info.value = voucher.value ? 'Plan bought. Your voucher is below.' : live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.'
+}
+const claimVoucher = () => act(async () => { await member.claim(voucher.value.code); voucher.value = null }, 'Voucher added to your account.')
 const topup = (method) => act(async () => {
   const r = await member.topup(amount.value, method, undefined, siteSlug)
   if (r.transfer) { topRef.value = r.reference; topTransfer.value = r.transfer; return }
@@ -150,7 +169,7 @@ const getIt = (p) => act(async () => {
   const done = await openCard(r.authorization_url)
   if (done !== 'redirected') await settleTopup(r.reference)
 })
-const buy = (p) => act(() => member.buy(p.id, siteSlug), p.name + ' bought.')
+const buy = (p) => act(async () => { const r = await member.buy(p.id, siteSlug); if (r.access_code) voucher.value = { code: r.access_code, plan: p.name } }, p.name + ' bought.')
 const claim = () => act(async () => { const r = await member.claim(claimCode.value); claimCode.value = ''; info.value = r.moved + ' plan(s) added.' })
 const swap = () => act(async () => { await member.swap({ entitlement_id: swapping.value.entitlement_id, old_device_id: swapping.value.device_id, new_mac: newMac.value }); swapping.value = null; newMac.value = '' }, 'Device replaced.')
 async function connect() {

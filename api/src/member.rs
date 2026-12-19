@@ -508,17 +508,22 @@ pub async fn buy_with_wallet(st: &AppState, tenant_slug: &str, headers: &HeaderM
         .ok_or(AppError::NotFound)?;
     let bought = buy_in_tx(&mut tx, tenant, acct, site_id, req.plan_id).await?;
     tx.commit().await?;
-    Ok(json!({ "reference": bought.reference, "entitlement_id": bought.entitlement, "balance_kobo": bought.balance_after }))
+    Ok(json!({ "reference": bought.reference, "entitlement_id": bought.entitlement, "balance_kobo": bought.balance_after, "access_code": bought.access_code }))
 }
 
 pub struct Bought {
     pub reference: String,
     pub entitlement: Uuid,
     pub balance_after: i64,
+    /// The voucher this purchase issued: the entitlement belongs to this access code, not the account.
+    pub access_code_id: Uuid,
+    pub access_code: String,
 }
 
 /// The purchase itself, inside the caller's transaction, so it can follow a top-up in the same commit.
 /// Locks the member's account, checks the plan and the balance, debits the wallet and grants the plan.
+/// Every wallet purchase issues a voucher: the entitlement is attached to a fresh access code (shown to
+/// the customer), not to the account. The member can connect with the code, or claim it into the account.
 pub(crate) async fn buy_in_tx(tx: &mut PgConnection, tenant: Uuid, acct: Uuid, site_id: Uuid, plan_id: Uuid) -> Result<Bought> {
     // Serialises this member's spending.
     let phone: String = sqlx::query_scalar("SELECT phone FROM accounts WHERE id = $1 FOR UPDATE").bind(acct).fetch_one(&mut *tx).await?;
@@ -556,7 +561,8 @@ pub(crate) async fn buy_in_tx(tx: &mut PgConnection, tenant: Uuid, acct: Uuid, s
         .bind(format!("Plan: {}", plan.name))
         .execute(&mut *tx)
         .await?;
-    let ent = grant(&mut *tx, tenant, order_id, plan_id, &plan.plan, Subject::Account(acct)).await?;
+    let (access_code_id, access_code) = crate::fulfil::create_access_code(&mut *tx, tenant, Some(&phone)).await?;
+    let ent = grant(&mut *tx, tenant, order_id, plan_id, &plan.plan, Subject::Code(access_code_id)).await?;
     audit(
         &mut *tx,
         tenant,
@@ -567,7 +573,7 @@ pub(crate) async fn buy_in_tx(tx: &mut PgConnection, tenant: Uuid, acct: Uuid, s
         json!({ "plan": plan.name, "amount_kobo": plan.price_kobo, "entitlement": ent }),
     )
     .await?;
-    Ok(Bought { reference, entitlement: ent, balance_after: bal - plan.price_kobo })
+    Ok(Bought { reference, entitlement: ent, balance_after: bal - plan.price_kobo, access_code_id, access_code })
 }
 
 // ---------------------------------------------------------------------------
