@@ -1,29 +1,6 @@
 {
   "interval_s": 60,
 
-  "ping": [
-    {
-      "name": "Archer C60 (remote workspace)",
-      "ip": "10.20.0.2",
-      "kind": "ap",
-      "model": "TP-Link Archer C60"
-    },
-    {
-      "name": "CPE510 hub (main)",
-      "ip": "10.20.0.10",
-      "kind": "cpe",
-      "model": "TP-Link CPE510",
-      "peer": "CPE510 remote (workspace)"
-    },
-    {
-      "name": "CPE510 remote (workspace)",
-      "ip": "10.20.0.11",
-      "kind": "cpe",
-      "model": "TP-Link CPE510",
-      "peer": "CPE510 hub (main)"
-    }
-  ],
-
   "routeros": {
     "name": "MikroTik router",
     "url": "https://192.168.88.1",

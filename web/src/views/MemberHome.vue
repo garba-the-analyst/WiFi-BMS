@@ -43,7 +43,9 @@
         <h2>Buy with wallet</h2>
         <div v-for="p in plans" :key="p.id" class="row between">
           <span><strong>{{ p.name }}</strong><br /><span class="muted small">{{ naira(p.price_kobo) }}</span></span>
-          <button class="btn small" :disabled="busy || p.price_kobo > me.balance_kobo" @click="buy(p)">{{ p.price_kobo > me.balance_kobo ? 'Top up first' : 'Buy' }}</button>
+          <button v-if="p.price_kobo <= me.balance_kobo" class="btn small" :disabled="busy" @click="buy(p)">Buy</button>
+          <button v-else-if="!noPaymentMethod" class="btn small" :disabled="busy" @click="getIt(p)">Pay {{ naira(p.price_kobo - me.balance_kobo) }} &amp; get it</button>
+          <span v-else class="muted small">Top up first</span>
         </div>
       </div>
 
@@ -120,7 +122,7 @@ async function settleTopup(ref) {
   info.value = 'Confirming your top-up…'
   for (let i = 0; i < 20; i++) {
     const s = await portal.orderStatus(ref)
-    if (s.status === 'provisioned' || s.status === 'paid') { await refresh(); info.value = 'Top-up received.'; return router.replace('/member/home') }
+    if (s.status === 'provisioned' || s.status === 'paid') { await refresh(); info.value = live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.'; return router.replace('/member/home') }
     if (s.status === 'failed' || s.status === 'expired') { info.value = ''; error.value = 'The top-up did not go through. You have not been charged.'; return }
     await new Promise((r) => setTimeout(r, 3000))
   }
@@ -131,9 +133,16 @@ async function act(fn, ok) {
   try { await fn(); if (ok) info.value = ok; await refresh() } catch (e) { fail(e) } finally { busy.value = false }
 }
 const topTransfer = ref(null), topRef = ref('')
-async function topDone() { topTransfer.value = null; await refresh(); info.value = 'Top-up received.' }
+async function topDone() { topTransfer.value = null; await refresh(); info.value = live.value ? 'Payment received. Your plan is ready: tap Connect now.' : 'Top-up received.' }
 const topup = (method) => act(async () => {
   const r = await member.topup(amount.value, method)
+  if (r.transfer) { topRef.value = r.reference; topTransfer.value = r.transfer; return }
+  const done = await openCard(r.authorization_url)
+  if (done !== 'redirected') await settleTopup(r.reference)
+})
+/// "Pay and get it": pay only what the plan is short of; the plan is bought the moment the money arrives.
+const getIt = (p) => act(async () => {
+  const r = await member.topup(0, canPayByTransfer.value ? 'transfer' : 'card', p.id)
   if (r.transfer) { topRef.value = r.reference; topTransfer.value = r.transfer; return }
   const done = await openCard(r.authorization_url)
   if (done !== 'redirected') await settleTopup(r.reference)

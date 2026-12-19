@@ -25,7 +25,7 @@ problems. Every role can open it; it is the first place to look when a customer 
 it cannot affect customer logins. Without `DEVICES_FILE` it is off and the page stays empty.
 
 1. Copy `deploy/devices.example.json` (or `deploy/devices.standalone.example.json`) to `/etc/wifi-bms/devices.json`,
-   keep only the devices you have, then `chmod 600` it (it holds passwords) and `chown wifibms`.
+   keep only the router (everything else is discovered), then `chmod 600` it (it holds passwords) and `chown wifibms`.
 2. In `/etc/wifi-bms/site-agent.env` set `DEVICES_FILE=/etc/wifi-bms/devices.json`.
 3. `systemctl restart site-agent`. The devices appear within a minute. A mistake in the file stops the agent
    from starting with a message saying which entry is wrong (`journalctl -u site-agent`).
@@ -90,6 +90,18 @@ If APs or clients do not appear, check the Error log for `hardware.collector_fai
 **Standalone APs (no controller).** Use `deploy/devices.standalone.example.json`: each AP is pinged (and read by SNMP if its firmware offers it). You
 see up/down, latency and loss per AP, and the router's hotspot list gives the total clients, but there is no per-AP client list.
 That list needs a controller.
+
+### Automatic discovery (no device list)
+With the `routeros` block set, the agent finds the network gear **by itself**: new access points, radios (including devices
+behind the far end of a point-to-point link), switches, anything on the site network. Plug it in and it appears on the Devices
+page within a minute or two. For each device it records model, firmware (when the device reveals it), kind and name, and keeps
+checking it, so one that goes dark shows **offline** rather than vanishing (forgotten after 30 days unseen).
+
+How it knows: the router's neighbour list (MikroTik/CDP/LLDP), its hotspot bypass list, ARP and DHCP; then SNMP `public`
+(sysDescr/sysName) and the device's web-page title. Ordinary customers are never listed.
+Firmware is shown only if the device says it: switch on read-only SNMP (community `public`) on TP-Link radios/APs/switches
+once if the firmware column is empty. Peer pairing of radios is not inferred. A device you list by hand always wins over its
+discovered copy. Turn off with `"no_discover": true`. Memory file: `devices-found.json` beside the offline queue.
 
 ### When something is flagged
 A device is marked **needs attention** (and one Error-log entry is written when that starts, one more when it recovers) when:

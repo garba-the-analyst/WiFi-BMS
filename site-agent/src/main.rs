@@ -50,6 +50,7 @@ async fn main() {
     });
 
     // Optional: watch the site's radios, access points and router for the admin Devices page.
+    let spool_path_for_discovery = cfg.spool_path.clone();
     if let Some(path) = cfg.devices_file.clone() {
         let dev = match site_agent::devices::DevicesConfig::load(&path) {
             Ok(d) => d,
@@ -87,12 +88,24 @@ async fn main() {
         if !dev.is_empty() {
             tracing::info!(every_s = dev.interval_s, "device monitoring on");
             let a = agent.clone();
+            let found_file = site_agent::discover::registry_path(&spool_path_for_discovery);
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(Duration::from_secs(dev.interval_s));
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                let listed_ips: std::collections::HashSet<String> =
+                    dev.ping.iter().map(|p| p.ip.clone()).chain(dev.snmp.iter().map(|s| s.ip.clone())).collect();
                 loop {
                     tick.tick().await;
-                    let (reports, problems) = site_agent::devices::collect_all(&dev).await;
+                    let (mut reports, problems) = site_agent::devices::collect_all(&dev).await;
+                    if let (Some(ros), false) = (dev.routeros.as_ref(), dev.no_discover) {
+                        match site_agent::discover::run_round(ros, &found_file, &listed_ips).await {
+                            Ok(found) => {
+                                let found = site_agent::discover::drop_listed(found, &reports, &listed_ips);
+                                reports.extend(found);
+                            }
+                            Err(e) => tracing::debug!(error = %e, "device discovery skipped this round"),
+                        }
+                    }
                     a.send_devices(&reports, problems).await;
                 }
             });

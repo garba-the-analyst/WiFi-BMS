@@ -498,11 +498,12 @@ sudo systemctl restart site-agent
 journalctl -u site-agent -n 20 --no-pager
 ```
 
-When the hardware is up, merge the `ping` entries from `deploy/devices.site2.example.json`
-into `/etc/wifi-bms/devices.json` (keep the existing `routeros` block and its password) and
-restart the agent. Do **not** copy the example over the live file: it would replace the
-router password with the placeholder. Add the Archer and both CPEs by IP; the file is
-root-only, so use `sudo` and keep the existing owner/mode.
+When the hardware is up, do nothing to `devices.json`: the agent **discovers** the
+Archer, both CPE510 radios, the EAP225 access points and any switch by itself (it reads
+the router's neighbour list, ARP table and DHCP leases, then asks each device who it
+is). They appear on the Devices page within a minute or two, with model and firmware
+where the device reveals it. Nothing needs to be listed or copied.
+
 
 Check Admin → **Devices**. You should see the router, both CPEs and the Archer. The router's
 row also lists the customers the hotspot can see, including devices that have connected but

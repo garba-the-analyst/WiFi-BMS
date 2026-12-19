@@ -405,3 +405,32 @@ async fn one_member_cannot_touch_anothers_plan_or_wallet() {
     assert_eq!(me["entitlements"].as_array().unwrap().len(), 0);
     assert_eq!(me["balance_kobo"], 0);
 }
+
+#[tokio::test]
+async fn paying_for_a_plan_buys_it_the_moment_the_money_arrives() {
+    let Some(w) = world().await else { return };
+    let token = w.register("08011110077").await;
+    // The browser's own amount (1 kobo) is ignored: the server asks for the price of the plan minus the wallet.
+    let (s, v) = w.call("POST", "/wallet/topup", Some(&token), Some(json!({ "site": "site-1", "amount_kobo": 1, "plan_id": w.plan_id }))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let reference = v["reference"].as_str().unwrap().to_string();
+    let asked = v["amount_kobo"].as_i64().unwrap();
+    assert!(asked >= 10_000, "at least the minimum top-up, never the browser's number: {asked}");
+    let tx = VerifiedTransaction {
+        id: "t-auto".into(),
+        reference,
+        status: "success".into(),
+        amount_kobo: asked,
+        currency: "NGN".into(),
+        channel: None,
+        fees_kobo: 0,
+        raw: json!({}),
+    };
+    assert!(matches!(fulfil_payment(&w.state.pool, w.tenant, &tx).await.unwrap(), Fulfilment::WalletCredited { .. }));
+    // A repeated notification must not buy a second plan.
+    assert!(matches!(fulfil_payment(&w.state.pool, w.tenant, &tx).await.unwrap(), Fulfilment::AlreadyProcessed));
+    let (_, me) = w.call("GET", "/me", Some(&token), None).await;
+    assert_eq!(me["entitlements"].as_array().unwrap().len(), 1, "the plan is already in the account, no second step");
+    let price: i64 = sqlx::query_scalar("SELECT price_kobo FROM plans WHERE id = $1").bind(w.plan_id).fetch_one(&w.admin).await.unwrap();
+    assert_eq!(me["balance_kobo"].as_i64().unwrap(), asked - price, "only the plan's price left the wallet");
+}

@@ -115,3 +115,13 @@ describe('speed', () => {
     expect(speed(undefined)).toBe('0 Bps')
   })
 })
+
+// Regression: Vue renders `:disabled=""` as disabled, so a string-valued "busy" ref must be coerced with !!.
+// This once left "Pay by bank transfer" permanently unclickable on the portal.
+import { readFileSync } from 'node:fs'
+import { it as itx, expect as expectx } from 'vitest'
+itx('the pay buttons on the plans page are not disabled by an empty string', () => {
+  const src = readFileSync('src/views/Plans.vue', 'utf8')
+  expectx(src).not.toMatch(/:disabled="paying"/)
+  expectx(src.match(/:disabled="!!paying"/g)?.length).toBe(2)
+})

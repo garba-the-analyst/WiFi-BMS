@@ -126,6 +126,9 @@ pub struct DevicesConfig {
     /// Set `true` to stop recording who talked to what (the router's connection list is otherwise read every 30 s).
     #[serde(default)]
     pub no_flows: bool,
+    /// Set `true` to stop automatic discovery of access points, radios and switches (on whenever `routeros` is set).
+    #[serde(default)]
+    pub no_discover: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

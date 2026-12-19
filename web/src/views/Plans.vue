@@ -55,8 +55,8 @@
       </div>
       <Notice :text="payError" kind="bad" />
       <div class="stack" v-if="!transfer">
-        <button v-if="canPayByTransfer" class="btn block" type="button" :disabled="paying" @click="pay('transfer')">{{ paying === 'transfer' ? 'Getting your account…' : 'Pay by bank transfer' }}</button>
-        <button v-if="canPayByCard" class="btn ghost block" type="button" :disabled="paying" @click="pay('card')">{{ paying === 'card' ? 'Opening secure card form…' : 'Pay by card' }}</button>
+        <button v-if="canPayByTransfer" class="btn block" type="button" :disabled="!!paying" @click="pay('transfer')">{{ paying === 'transfer' ? 'Getting your account…' : 'Pay by bank transfer' }}</button>
+        <button v-if="canPayByCard" class="btn ghost block" type="button" :disabled="!!paying" @click="pay('card')">{{ paying === 'card' ? 'Opening secure card form…' : 'Pay by card' }}</button>
         <p class="muted small" style="margin:0;text-align:center">Transfer from any bank or wallet app. Your card details are handled by a secure payment box and never stored here.</p>
       </div>
     </form>

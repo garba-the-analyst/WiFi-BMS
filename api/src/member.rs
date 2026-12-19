@@ -326,7 +326,7 @@ pub async fn otp_verify(st: &AppState, tenant_slug: &str, headers: &HeaderMap, r
 // Profile, wallet
 // ---------------------------------------------------------------------------
 
-async fn balance(conn: &mut PgConnection, account: Uuid) -> Result<i64> {
+pub(crate) async fn balance(conn: &mut PgConnection, account: Uuid) -> Result<i64> {
     Ok(sqlx::query_scalar("SELECT COALESCE(sum(amount_kobo), 0)::bigint FROM wallet_ledger WHERE account_id = $1").bind(account).fetch_one(conn).await?)
 }
 
@@ -383,17 +383,18 @@ pub async fn wallet(st: &AppState, tenant_slug: &str, headers: &HeaderMap) -> Re
 #[derive(Debug, Deserialize)]
 pub struct TopUp {
     pub site: String,
+    #[serde(default)]
     pub amount_kobo: i64,
     #[serde(default)]
     pub method: Option<String>,
+    /// "Pay and get it": top up exactly what this plan is short of, and buy the plan the moment the money arrives.
+    #[serde(default)]
+    pub plan_id: Option<Uuid>,
 }
 
 /// Start a Paystack payment that credits the wallet once verified (see `fulfil`).
 pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: TopUp) -> Result<Value> {
     let (tenant, acct) = authenticate(st, tenant_slug, headers).await?;
-    if !(MIN_TOPUP_KOBO..=MAX_TOPUP_KOBO).contains(&req.amount_kobo) {
-        return Err(AppError::BadRequest("top-up must be between N100 and N500,000".into()));
-    }
     limit(st, format!("topup:{acct}"), 10, 3600)?;
     let reference = new_order_reference();
     let mut tx = tenant_tx(&st.pool, tenant).await?;
@@ -402,18 +403,38 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::NotFound)?;
+    // For a plan, the amount is decided here, not by the browser: what the plan costs minus what is already in the wallet.
+    let (amount_kobo, auto_plan) = match req.plan_id {
+        Some(plan_id) => {
+            let active: Option<bool> = sqlx::query_scalar("SELECT is_active FROM plans WHERE id = $1").bind(plan_id).fetch_optional(&mut *tx).await?;
+            if active != Some(true) {
+                return Err(AppError::NotFound);
+            }
+            let plan = load_plan_for_site(&mut tx, plan_id, site_id).await?;
+            if plan.price_kobo <= 0 {
+                return Err(AppError::BadRequest("this plan cannot be bought from the wallet".into()));
+            }
+            let short = plan.price_kobo - balance(&mut tx, acct).await?;
+            (short.max(MIN_TOPUP_KOBO), Some(plan_id))
+        }
+        None => (req.amount_kobo, None),
+    };
+    if !(MIN_TOPUP_KOBO..=MAX_TOPUP_KOBO).contains(&amount_kobo) {
+        return Err(AppError::BadRequest("top-up must be between N100 and N500,000".into()));
+    }
     let acc = sqlx::query("SELECT phone, email FROM accounts WHERE id = $1").bind(acct).fetch_one(&mut *tx).await?;
     let (phone, email): (String, Option<String>) = (acc.try_get("phone")?, acc.try_get("email")?);
     let order_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO orders (tenant_id, site_id, plan_id, reference, amount_kobo, account_id, phone, purpose, status)
-         VALUES ($1, $2, NULL, $3, $4, $5, $6, 'topup', 'created') RETURNING id",
+        "INSERT INTO orders (tenant_id, site_id, plan_id, reference, amount_kobo, account_id, phone, purpose, status, auto_plan_id)
+         VALUES ($1, $2, NULL, $3, $4, $5, $6, 'topup', 'created', $7) RETURNING id",
     )
     .bind(tenant)
     .bind(site_id)
     .bind(&reference)
-    .bind(req.amount_kobo)
+    .bind(amount_kobo)
     .bind(acct)
     .bind(&phone)
+    .bind(auto_plan)
     .fetch_one(&mut *tx)
     .await?;
     let t = sqlx::query("SELECT payment_mode, paystack_subaccount FROM tenants WHERE id = $1").bind(tenant).fetch_one(&mut *tx).await?;
@@ -427,7 +448,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
         Some(&acct.to_string()),
         "wallet.topup_started",
         Some(("order", &order_id.to_string())),
-        json!({ "amount_kobo": req.amount_kobo }),
+        json!({ "amount_kobo": amount_kobo, "plan": auto_plan }),
     )
     .await?;
     tx.commit().await?;
@@ -440,7 +461,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
         &active,
         &PaymentIntent {
             reference: &reference,
-            amount_kobo: req.amount_kobo,
+            amount_kobo,
             currency: "NGN",
             email: &em,
             callback_url: Some(&callback),
@@ -466,7 +487,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
         .await?;
     tx.commit().await?;
     let i = init?;
-    let amount = i.transfer.as_ref().map(|t| t.amount_kobo).unwrap_or(req.amount_kobo);
+    let amount = i.transfer.as_ref().map(|t| t.amount_kobo).unwrap_or(amount_kobo);
     Ok(json!({ "reference": reference, "authorization_url": i.authorization_url, "amount_kobo": amount, "transfer": i.transfer }))
 }
 
@@ -480,22 +501,36 @@ pub struct BuyWithWallet {
 pub async fn buy_with_wallet(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: BuyWithWallet) -> Result<Value> {
     let (tenant, acct) = authenticate(st, tenant_slug, headers).await?;
     let mut tx = tenant_tx(&st.pool, tenant).await?;
-    // Serialises this member's spending.
-    let phone: String = sqlx::query_scalar("SELECT phone FROM accounts WHERE id = $1 FOR UPDATE").bind(acct).fetch_one(&mut *tx).await?;
     let site_id: Uuid = sqlx::query_scalar("SELECT id FROM sites WHERE slug = $1 AND status = 'active'")
         .bind(&req.site)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(AppError::NotFound)?;
-    let active: Option<bool> = sqlx::query_scalar("SELECT is_active FROM plans WHERE id = $1").bind(req.plan_id).fetch_optional(&mut *tx).await?;
+    let bought = buy_in_tx(&mut tx, tenant, acct, site_id, req.plan_id).await?;
+    tx.commit().await?;
+    Ok(json!({ "reference": bought.reference, "entitlement_id": bought.entitlement, "balance_kobo": bought.balance_after }))
+}
+
+pub struct Bought {
+    pub reference: String,
+    pub entitlement: Uuid,
+    pub balance_after: i64,
+}
+
+/// The purchase itself, inside the caller's transaction, so it can follow a top-up in the same commit.
+/// Locks the member's account, checks the plan and the balance, debits the wallet and grants the plan.
+pub(crate) async fn buy_in_tx(tx: &mut PgConnection, tenant: Uuid, acct: Uuid, site_id: Uuid, plan_id: Uuid) -> Result<Bought> {
+    // Serialises this member's spending.
+    let phone: String = sqlx::query_scalar("SELECT phone FROM accounts WHERE id = $1 FOR UPDATE").bind(acct).fetch_one(&mut *tx).await?;
+    let active: Option<bool> = sqlx::query_scalar("SELECT is_active FROM plans WHERE id = $1").bind(plan_id).fetch_optional(&mut *tx).await?;
     if active != Some(true) {
         return Err(AppError::NotFound);
     }
-    let plan = load_plan_for_site(&mut tx, req.plan_id, site_id).await?;
+    let plan = load_plan_for_site(&mut *tx, plan_id, site_id).await?;
     if plan.price_kobo <= 0 {
         return Err(AppError::BadRequest("this plan cannot be bought from the wallet".into()));
     }
-    let bal = balance(&mut tx, acct).await?;
+    let bal = balance(&mut *tx, acct).await?;
     if bal < plan.price_kobo {
         return Err(AppError::BadRequest(format!("not enough balance: you have {bal} kobo and this plan costs {}", plan.price_kobo)));
     }
@@ -506,7 +541,7 @@ pub async fn buy_with_wallet(st: &AppState, tenant_slug: &str, headers: &HeaderM
     )
     .bind(tenant)
     .bind(site_id)
-    .bind(req.plan_id)
+    .bind(plan_id)
     .bind(&reference)
     .bind(plan.price_kobo)
     .bind(acct)
@@ -521,9 +556,9 @@ pub async fn buy_with_wallet(st: &AppState, tenant_slug: &str, headers: &HeaderM
         .bind(format!("Plan: {}", plan.name))
         .execute(&mut *tx)
         .await?;
-    let ent = grant(&mut tx, tenant, order_id, req.plan_id, &plan.plan, Subject::Account(acct)).await?;
+    let ent = grant(&mut *tx, tenant, order_id, plan_id, &plan.plan, Subject::Account(acct)).await?;
     audit(
-        &mut tx,
+        &mut *tx,
         tenant,
         "account",
         Some(&acct.to_string()),
@@ -532,8 +567,7 @@ pub async fn buy_with_wallet(st: &AppState, tenant_slug: &str, headers: &HeaderM
         json!({ "plan": plan.name, "amount_kobo": plan.price_kobo, "entitlement": ent }),
     )
     .await?;
-    tx.commit().await?;
-    Ok(json!({ "reference": reference, "entitlement_id": ent, "balance_kobo": bal - plan.price_kobo }))
+    Ok(Bought { reference, entitlement: ent, balance_after: bal - plan.price_kobo })
 }
 
 // ---------------------------------------------------------------------------

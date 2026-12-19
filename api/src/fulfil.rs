@@ -60,7 +60,7 @@ pub async fn fulfil_payment_from(pool: &PgPool, tenant: Uuid, provider: &str, tx
 
     let order = sqlx::query(
         "SELECT id, plan_id, status::text AS status, amount_kobo, currency::text AS currency,
-                account_id, phone, site_id, purpose, COALESCE(gateway, 'paystack') AS gateway
+                account_id, phone, site_id, purpose, auto_plan_id, COALESCE(gateway, 'paystack') AS gateway
            FROM orders WHERE reference = $1 FOR UPDATE",
     )
     .bind(&tx_data.reference)
@@ -183,6 +183,40 @@ pub async fn fulfil_payment_from(pool: &PgPool, tenant: Uuid, provider: &str, tx
             serde_json::json!({ "gateway_transaction": tx_data.id, "amount_kobo": amount, "account_id": account }),
         )
         .await?;
+        // "Pay and get it": the top-up was made for one plan, so buy it now, in the same commit. If that cannot
+        // happen (the plan was switched off meanwhile), the money simply stays in the wallet.
+        if let Some(plan_id) = order.try_get::<Option<Uuid>, _>("auto_plan_id")? {
+            let site_id: Uuid = order.try_get("site_id")?;
+            let mut sp = sqlx::Connection::begin(&mut *tx).await?;
+            match crate::member::buy_in_tx(&mut sp, tenant, account, site_id, plan_id).await {
+                Ok(b) => {
+                    audit(
+                        &mut sp,
+                        tenant,
+                        provider,
+                        None,
+                        "wallet.auto_purchase",
+                        Some(("order", &order_id_text)),
+                        serde_json::json!({ "plan_id": plan_id, "entitlement": b.entitlement }),
+                    )
+                    .await?;
+                    sp.commit().await?;
+                }
+                Err(e) => {
+                    sp.rollback().await?;
+                    audit(
+                        &mut tx,
+                        tenant,
+                        provider,
+                        None,
+                        "wallet.auto_purchase_failed",
+                        Some(("order", &order_id_text)),
+                        serde_json::json!({ "plan_id": plan_id, "error": e.to_string() }),
+                    )
+                    .await?;
+                }
+            }
+        }
         tx.commit().await?;
         return Ok(Fulfilment::WalletCredited { amount_kobo: amount });
     }
