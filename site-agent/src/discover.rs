@@ -560,7 +560,67 @@ impl Registry {
     }
 
     fn find(&self, c: &Candidate) -> Option<usize> {
-        self.devices.iter().position(|d| (c.mac.is_some() && d.mac == c.mac) || (c.mac.is_none() && c.ip.is_some() && d.ip == c.ip && d.mac.is_none()))
+        // A MAC match wins first; an address match only counts when at least one side has no MAC yet
+        // (so an address reused by a different device never merges two known devices).
+        if let Some(mac) = &c.mac {
+            if let Some(i) = self.devices.iter().position(|d| d.mac.as_ref() == Some(mac)) {
+                return Some(i);
+            }
+        }
+        self.devices.iter().position(|d| c.ip.is_some() && d.ip == c.ip && (d.mac.is_none() || c.mac.is_none()))
+    }
+
+    /// Merge memory entries that turned out to be one device (e.g. seeded separately by address and by
+    /// MAC before the two were correlated). Keeps the richer record under the MAC key.
+    pub fn coalesce(&mut self) {
+        let mut i = 0;
+        while i < self.devices.len() {
+            let mut j = i + 1;
+            while j < self.devices.len() {
+                let same = {
+                    let (a, b) = (&self.devices[i], &self.devices[j]);
+                    (a.mac.is_some() && a.mac == b.mac) || (a.ip.is_some() && a.ip == b.ip && (a.mac.is_none() || b.mac.is_none()))
+                };
+                if same {
+                    let other = self.devices.remove(j);
+                    let a = &mut self.devices[i];
+                    if a.mac.is_none() {
+                        a.mac = other.mac.clone();
+                    }
+                    if a.ip.is_none() {
+                        a.ip = other.ip.clone();
+                    }
+                    if a.model.is_none() {
+                        a.model = other.model.clone();
+                    }
+                    if a.firmware.is_none() {
+                        a.firmware = other.firmware.clone();
+                    }
+                    if a.sys_descr.is_none() {
+                        a.sys_descr = other.sys_descr.clone();
+                    }
+                    if a.kind.is_empty() || a.kind == "other" {
+                        a.kind = other.kind.clone();
+                    }
+                    if !a.name_from_device && other.name_from_device {
+                        a.name = other.name.clone();
+                        a.name_from_device = true;
+                    }
+                    a.first_seen = a.first_seen.min(other.first_seen);
+                    a.last_seen = a.last_seen.max(other.last_seen);
+                    a.asked_at = a.asked_at.max(other.asked_at);
+                    a.identified = a.identified || other.identified;
+                    a.snmp_ok = a.snmp_ok || other.snmp_ok;
+                    if a.iface.is_none() {
+                        a.iface = other.iface.clone();
+                    }
+                    a.key = key_for(a.mac.as_deref(), a.ip.as_deref());
+                } else {
+                    j += 1;
+                }
+            }
+            i += 1;
+        }
     }
 }
 
@@ -610,7 +670,6 @@ pub fn update_registry<F>(reg: &mut Registry, cands: &[Candidate], now: i64, mut
 where
     F: FnMut(&Candidate) -> (Option<String>, Option<String>, Option<String>, Option<String>),
 {
-    let mut seen = HashSet::new();
     for c in cands {
         let at = reg.find(c);
         let ask = due(at.map(|i| &reg.devices[i]), now);
@@ -621,6 +680,11 @@ where
                 let k = &mut reg.devices[i];
                 k.last_seen = now;
                 k.ip = c.ip.clone().or(k.ip.take());
+                // An address-only memory entry that has now been seen with its MAC becomes the MAC entry.
+                if k.mac.is_none() && c.mac.is_some() {
+                    k.mac = c.mac.clone();
+                    k.key = key_for(k.mac.as_deref(), k.ip.as_deref());
+                }
                 k.iface = c.iface.clone().or(k.iface.take());
                 if ask {
                     k.asked_at = now;
@@ -630,7 +694,6 @@ where
                         apply_identity(k, &id, c);
                     }
                 }
-                seen.insert(k.key.clone());
             }
             None => {
                 // A bypassed entry only counts once it has said who it is.
@@ -651,12 +714,12 @@ where
                 if k.name.is_empty() {
                     k.name = fallback_name(&id, k.mac.as_deref(), k.ip.as_deref());
                 }
-                seen.insert(k.key.clone());
                 reg.devices.push(k);
             }
         }
     }
-    seen
+    reg.coalesce();
+    reg.devices.iter().filter(|d| d.last_seen == now).map(|d| d.key.clone()).collect()
 }
 
 /// Drop discovered devices that the operator already listed by hand (same address or same MAC).
@@ -1088,6 +1151,34 @@ mod tests {
     #[test]
     fn the_memory_file_sits_next_to_the_queue() {
         assert_eq!(registry_path("/var/lib/site-agent/spool.jsonl"), PathBuf::from("/var/lib/site-agent/devices-found.json"));
+    }
+
+    #[test]
+    fn an_ip_only_memory_entry_adopts_its_mac_instead_of_duplicating() {
+        let mut reg = Registry {
+            devices: vec![Known { key: "ip:10.20.0.11".into(), name: "CPE remote".into(), kind: "cpe".into(), ip: Some("10.20.0.11".into()), first_seen: 10, last_seen: 10, ..Default::default() }],
+        };
+        let c = Candidate { mac: Some("aa:bb:cc:00:00:11".into()), ip: Some("10.20.0.11".into()), strength: Some(Strength::Strong), ..Default::default() };
+        let seen = update_registry(&mut reg, &[c], 20, |_| (None, None, None, None));
+        assert_eq!(reg.devices.len(), 1);
+        assert_eq!(reg.devices[0].key, "mac:aa:bb:cc:00:00:11");
+        assert_eq!(reg.devices[0].mac.as_deref(), Some("aa:bb:cc:00:00:11"));
+        assert!(seen.contains("mac:aa:bb:cc:00:00:11"));
+    }
+
+    #[test]
+    fn two_memory_entries_for_one_radio_coalesce() {
+        let mut reg = Registry {
+            devices: vec![
+                Known { key: "ip:10.20.0.11".into(), name: "CPE remote".into(), kind: "cpe".into(), ip: Some("10.20.0.11".into()), first_seen: 5, last_seen: 5, ..Default::default() },
+                Known { key: "mac:aa:bb:cc:00:00:11".into(), name: "CPE510".into(), kind: "cpe".into(), mac: Some("aa:bb:cc:00:00:11".into()), ip: Some("10.20.0.11".into()), model: Some("CPE510".into()), first_seen: 9, last_seen: 9, identified: true, ..Default::default() },
+            ],
+        };
+        reg.coalesce();
+        assert_eq!(reg.devices.len(), 1);
+        assert_eq!(reg.devices[0].key, "mac:aa:bb:cc:00:00:11");
+        assert_eq!(reg.devices[0].model.as_deref(), Some("CPE510"));
+        assert_eq!(reg.devices[0].first_seen, 5);
     }
 
     #[test]

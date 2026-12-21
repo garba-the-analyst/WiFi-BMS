@@ -856,6 +856,40 @@ pub async fn collect_all(cfg: &DevicesConfig) -> (Vec<DeviceReport>, Vec<ErrorEv
     (reports, problems)
 }
 
+/// Move each of the router's clients onto the access point it is actually on, so the platform can show
+/// who is connected to what. The router collector sees every client in its tables; where it came from is
+/// judged by segment: clients on the router's own radio (they carry a signal from its registration table)
+/// stay on the router, clients addressed in the remote segment (`10.20.`) belong to that segment's access
+/// point, and clients on the main LAN (`192.168.88.`) belong to the main access point. With no access
+/// point reported for a segment, its clients stay on the router.
+pub fn attribute_clients(reports: &mut [DeviceReport]) {
+    let Some(ri) = reports.iter().position(|r| r.key.starts_with("router:")) else { return };
+    let ap_in = |net: &str| reports.iter().position(|r| r.kind == "ap" && r.ip.as_deref().map(|i| i.starts_with(net)).unwrap_or(false));
+    let remote_ap = ap_in("10.20.");
+    let main_ap = ap_in("192.168.88.");
+    if remote_ap.is_none() && main_ap.is_none() {
+        return;
+    }
+    let clients = reports[ri].clients.take().unwrap_or_default();
+    let mut kept = Vec::new();
+    for c in clients {
+        let target = if c.signal_dbm.is_some() {
+            None // on the router's own radio: the registration table gave its signal
+        } else if c.ip.as_deref().map(|i| i.starts_with("10.20.")).unwrap_or(false) {
+            remote_ap
+        } else if c.ip.as_deref().map(|i| i.starts_with("192.168.88.")).unwrap_or(false) {
+            main_ap
+        } else {
+            None
+        };
+        match target {
+            Some(ti) => reports[ti].clients.get_or_insert_with(Vec::new).push(c),
+            None => kept.push(c),
+        }
+    }
+    reports[ri].clients = Some(kept);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,5 +1102,32 @@ mod tests {
         let r = DeviceReport { key: "k".into(), name: "n".into(), kind: "cpe".into(), reachable: true, signal_dbm: Some(-60.0), ..Default::default() };
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v, json!({ "key": "k", "name": "n", "kind": "cpe", "reachable": true, "signal_dbm": -60.0 }));
+    }
+
+    #[test]
+    fn clients_are_attributed_to_their_access_point() {
+        let client = |mac: &str, ip: Option<&str>, signal: Option<f64>| ClientReport { mac: mac.into(), ip: ip.map(str::to_string), signal_dbm: signal, ..Default::default() };
+        let mut reports = vec![
+            DeviceReport {
+                key: "router:MikroTik router".into(),
+                kind: "router".into(),
+                clients: Some(vec![
+                    client("aa:bb:cc:00:00:01", Some("10.10.0.9"), Some(-60.0)), // on the MikroTik's own radio (signal from its registration table)
+                    client("aa:bb:cc:00:00:02", Some("10.20.3.50"), None),        // remote segment: the far access point
+                    client("aa:bb:cc:00:00:03", Some("192.168.88.50"), None),     // main LAN: the near access point
+                    client("aa:bb:cc:00:00:04", None, None),                      // unknown origin: stays on the router
+                ]),
+                ..Default::default()
+            },
+            DeviceReport { key: "mac:6c:4c:bc:d2:e5:1c".into(), kind: "ap".into(), ip: Some("192.168.88.21".into()), ..Default::default() },
+            DeviceReport { key: "mac:10:5a:95:51:eb:34".into(), kind: "ap".into(), ip: Some("10.20.0.12".into()), ..Default::default() },
+            DeviceReport { key: "mac:c0:3a:55:fd:a6:40".into(), kind: "cpe".into(), ip: Some("10.20.0.10".into()), ..Default::default() },
+        ];
+        attribute_clients(&mut reports);
+        let macs = |r: &DeviceReport| r.clients.as_ref().map(|cs| cs.iter().map(|c| c.mac.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        assert_eq!(macs(&reports[0]), vec!["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:04"], "router keeps its own radio's clients and the unattributable");
+        assert_eq!(macs(&reports[1]), vec!["aa:bb:cc:00:00:03"], "main-LAN clients move to the main AP");
+        assert_eq!(macs(&reports[2]), vec!["aa:bb:cc:00:00:02"], "remote-segment clients move to the remote AP");
+        assert!(reports[3].clients.is_none(), "infrastructure reports are untouched");
     }
 }

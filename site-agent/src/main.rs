@@ -106,6 +106,7 @@ async fn main() {
                             Err(e) => tracing::debug!(error = %e, "device discovery skipped this round"),
                         }
                     }
+                    site_agent::devices::attribute_clients(&mut reports);
                     a.send_devices(&reports, problems).await;
                 }
             });
