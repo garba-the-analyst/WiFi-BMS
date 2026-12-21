@@ -103,7 +103,17 @@ async fn main() {
                                 let found = site_agent::discover::drop_listed(found, &reports, &listed_ips);
                                 reports.extend(found);
                             }
-                            Err(e) => tracing::debug!(error = %e, "device discovery skipped this round"),
+                            Err(e) => {
+                                tracing::debug!(error = %e, "device discovery skipped this round");
+                                // Without this round's access-point reports the router's clients cannot
+                                // be attributed; send no client list rather than dumping every customer
+                                // back on the router for one round.
+                                for r in reports.iter_mut() {
+                                    if r.kind == "router" {
+                                        r.clients = None;
+                                    }
+                                }
+                            }
                         }
                     }
                     site_agent::devices::attribute_clients(&mut reports);

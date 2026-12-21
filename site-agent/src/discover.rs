@@ -824,7 +824,7 @@ pub fn is_connected(r: &DeviceReport, neighbour_macs: &HashSet<String>, neighbou
 /// itself announced this round (live beacons, as opposed to table entries that can linger). A table the
 /// router will not give is skipped; only a router that answers nothing at all is an error.
 pub async fn read_candidates(t: &RouterOsTarget) -> Result<(Vec<Candidate>, HashSet<String>, HashSet<String>), String> {
-    let client = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(Duration::from_secs(6)).build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().danger_accept_invalid_certs(true).timeout(Duration::from_secs(10)).build().map_err(|e| e.to_string())?;
     let (neighbors, arp, leases, hosts, bindings) = tokio::join!(
         rest(t, &client, "ip/neighbor"),
         rest(t, &client, "ip/arp"),
