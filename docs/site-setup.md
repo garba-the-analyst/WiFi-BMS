@@ -97,7 +97,9 @@ behind the far end of a point-to-point link), switches, anything on the site net
 page within a minute or two. For each device it records model, firmware (when the device reveals it), kind and name, and keeps
 checking it. One that stops answering stops being reported (its row goes **offline** and is forgotten after
 30 days unseen) and reappears by itself when it answers or announces itself again; a device that has never
-answered is not listed at all.
+answered is not listed at all. Customers are listed under the access point they actually came through:
+built-in Wi-Fi clients stay on the router, `hotspot1` sessions belong to the main access point and
+`hotspot-remote` sessions to the far one.
 
 How it knows: the router's neighbour list (MikroTik/CDP/LLDP), its hotspot bypass list, ARP and DHCP; then SNMP `public`
 (sysDescr/sysName) and the device's web-page title. Ordinary customers are never listed.

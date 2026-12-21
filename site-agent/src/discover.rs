@@ -92,7 +92,7 @@ fn rows(v: &Value) -> impl Iterator<Item = &Value> {
 const GEAR_OUI: &[&str] = &[
     "4c:5e:0c", "64:d1:54", "2c:c8:1b", "b8:69:f4", "cc:2d:e0", "e4:8d:8c", "d4:ca:6d", "48:8f:5a", "dc:2c:6e", "74:4d:28", "08:55:31", "18:fd:74", "78:9a:18",
     "c4:ad:34", "f4:1e:57", "6c:3b:6b", "00:0c:42", "24:5a:4c", "74:ac:b9", "78:8a:20", "80:2a:a8", "f0:9f:c2", "fc:ec:da", "44:d9:e7", "68:d7:9a", "b4:fb:e4",
-    "dc:9f:db", "18:e8:29", "04:18:d6", "00:27:22", "e0:63:da",
+    "dc:9f:db", "18:e8:29", "04:18:d6", "00:27:22", "e0:63:da", "10:5a:95", "6c:4c:bc",
 ];
 
 const NAME_HINTS: &[&str] = &[
@@ -176,13 +176,23 @@ pub fn hotspot_split(hosts: &Value, bindings: &Value) -> (HashSet<String>, Vec<C
             }
         }
     }
+    // A bypass entry carries no address when it matches by MAC alone; the device's current address is on
+    // its (bypassed) hotspot host entry, so borrow it from there.
+    let mut host_ip: HashMap<String, String> = HashMap::new();
+    for h in rows(hosts) {
+        if truthy(h, "bypassed") {
+            if let (Some(mac), Some(ip)) = (s(h, "mac-address").and_then(|m| norm_mac(&m)), s(h, "address").filter(|a| a.parse::<Ipv4Addr>().is_ok())) {
+                host_ip.insert(mac, ip);
+            }
+        }
+    }
     let mut bypassed = Vec::new();
     for b in rows(bindings) {
         if s(b, "type").as_deref() != Some("bypassed") || truthy(b, "disabled") {
             continue;
         }
         let mac = s(b, "mac-address").and_then(|m| norm_mac(&m));
-        let ip = s(b, "address").filter(|a| a.parse::<Ipv4Addr>().is_ok());
+        let ip = s(b, "address").filter(|a| a.parse::<Ipv4Addr>().is_ok()).or_else(|| mac.as_ref().and_then(|m| host_ip.get(m).cloned()));
         if mac.is_none() && ip.is_none() {
             continue;
         }
@@ -560,68 +570,46 @@ impl Registry {
     }
 
     fn find(&self, c: &Candidate) -> Option<usize> {
-        // A MAC match wins first; an address match only counts when at least one side has no MAC yet
-        // (so an address reused by a different device never merges two known devices).
-        if let Some(mac) = &c.mac {
-            if let Some(i) = self.devices.iter().position(|d| d.mac.as_ref() == Some(mac)) {
+        if let Some(m) = &c.mac {
+            if let Some(i) = self.devices.iter().position(|d| d.mac.as_deref() == Some(m.as_str())) {
                 return Some(i);
             }
         }
+        // Address match joins the entries, unless both sides know a (different) MAC.
         self.devices.iter().position(|d| c.ip.is_some() && d.ip == c.ip && (d.mac.is_none() || c.mac.is_none()))
     }
+}
 
-    /// Merge memory entries that turned out to be one device (e.g. seeded separately by address and by
-    /// MAC before the two were correlated). Keeps the richer record under the MAC key.
-    pub fn coalesce(&mut self) {
-        let mut i = 0;
-        while i < self.devices.len() {
-            let mut j = i + 1;
-            while j < self.devices.len() {
-                let same = {
-                    let (a, b) = (&self.devices[i], &self.devices[j]);
-                    (a.mac.is_some() && a.mac == b.mac) || (a.ip.is_some() && a.ip == b.ip && (a.mac.is_none() || b.mac.is_none()))
-                };
-                if same {
-                    let other = self.devices.remove(j);
-                    let a = &mut self.devices[i];
-                    if a.mac.is_none() {
-                        a.mac = other.mac.clone();
-                    }
-                    if a.ip.is_none() {
-                        a.ip = other.ip.clone();
-                    }
-                    if a.model.is_none() {
-                        a.model = other.model.clone();
-                    }
-                    if a.firmware.is_none() {
-                        a.firmware = other.firmware.clone();
-                    }
-                    if a.sys_descr.is_none() {
-                        a.sys_descr = other.sys_descr.clone();
-                    }
-                    if a.kind.is_empty() || a.kind == "other" {
-                        a.kind = other.kind.clone();
-                    }
-                    if !a.name_from_device && other.name_from_device {
-                        a.name = other.name.clone();
-                        a.name_from_device = true;
-                    }
-                    a.first_seen = a.first_seen.min(other.first_seen);
-                    a.last_seen = a.last_seen.max(other.last_seen);
-                    a.asked_at = a.asked_at.max(other.asked_at);
-                    a.identified = a.identified || other.identified;
-                    a.snmp_ok = a.snmp_ok || other.snmp_ok;
-                    if a.iface.is_none() {
-                        a.iface = other.iface.clone();
-                    }
-                    a.key = key_for(a.mac.as_deref(), a.ip.as_deref());
-                } else {
-                    j += 1;
-                }
-            }
-            i += 1;
-        }
+/// Fold one remembered device into another (same physical box seen by MAC and by address): keep every
+/// known field, earliest first sighting, latest last sighting.
+fn merge_into(dst: &mut Known, src: Known) {
+    if dst.ip.is_none() {
+        dst.ip = src.ip;
     }
+    if dst.model.is_none() {
+        dst.model = src.model;
+    }
+    if dst.firmware.is_none() {
+        dst.firmware = src.firmware;
+    }
+    if dst.iface.is_none() {
+        dst.iface = src.iface;
+    }
+    if dst.sys_descr.is_none() {
+        dst.sys_descr = src.sys_descr;
+    }
+    if src.name_from_device && !dst.name_from_device {
+        dst.name = src.name;
+        dst.name_from_device = true;
+    }
+    if (dst.kind.is_empty() || dst.kind == "other") && src.kind != "other" {
+        dst.kind = src.kind;
+    }
+    dst.first_seen = dst.first_seen.min(src.first_seen);
+    dst.last_seen = dst.last_seen.max(src.last_seen);
+    dst.asked_at = dst.asked_at.max(src.asked_at);
+    dst.identified |= src.identified;
+    dst.snmp_ok |= src.snmp_ok;
 }
 
 pub fn key_for(mac: Option<&str>, ip: Option<&str>) -> String {
@@ -670,7 +658,19 @@ pub fn update_registry<F>(reg: &mut Registry, cands: &[Candidate], now: i64, mut
 where
     F: FnMut(&Candidate) -> (Option<String>, Option<String>, Option<String>, Option<String>),
 {
+    let mut seen = HashSet::new();
     for c in cands {
+        // One device can be remembered twice (by MAC from a neighbour sighting, by address from a bypass
+        // entry). If this candidate matches both entries, fold them into one before updating.
+        let mac_at = c.mac.as_ref().and_then(|m| reg.devices.iter().position(|d| d.mac.as_deref() == Some(m.as_str())));
+        let ip_at = c.ip.as_ref().and_then(|ip| reg.devices.iter().position(|d| d.ip.as_deref() == Some(ip.as_str())));
+        if let (Some(mi), Some(ii)) = (mac_at, ip_at) {
+            if mi != ii {
+                let other = reg.devices.remove(ii);
+                let at = if mi > ii { mi - 1 } else { mi };
+                merge_into(&mut reg.devices[at], other);
+            }
+        }
         let at = reg.find(c);
         let ask = due(at.map(|i| &reg.devices[i]), now);
         let (descr, sname, title, server) = if ask { probe(c) } else { (None, None, None, None) };
@@ -680,11 +680,8 @@ where
                 let k = &mut reg.devices[i];
                 k.last_seen = now;
                 k.ip = c.ip.clone().or(k.ip.take());
-                // An address-only memory entry that has now been seen with its MAC becomes the MAC entry.
-                if k.mac.is_none() && c.mac.is_some() {
-                    k.mac = c.mac.clone();
-                    k.key = key_for(k.mac.as_deref(), k.ip.as_deref());
-                }
+                k.mac = c.mac.clone().or(k.mac.take());
+                k.key = key_for(k.mac.as_deref(), k.ip.as_deref());
                 k.iface = c.iface.clone().or(k.iface.take());
                 if ask {
                     k.asked_at = now;
@@ -694,6 +691,7 @@ where
                         apply_identity(k, &id, c);
                     }
                 }
+                seen.insert(k.key.clone());
             }
             None => {
                 // A bypassed entry only counts once it has said who it is.
@@ -714,12 +712,12 @@ where
                 if k.name.is_empty() {
                     k.name = fallback_name(&id, k.mac.as_deref(), k.ip.as_deref());
                 }
+                seen.insert(k.key.clone());
                 reg.devices.push(k);
             }
         }
     }
-    reg.coalesce();
-    reg.devices.iter().filter(|d| d.last_seen == now).map(|d| d.key.clone()).collect()
+    seen
 }
 
 /// Drop discovered devices that the operator already listed by hand (same address or same MAC).
@@ -862,6 +860,17 @@ pub fn registry_path(spool_path: &str) -> PathBuf {
     Path::new(spool_path).with_file_name("devices-found.json")
 }
 
+/// Some gear drops ICMP but answers its management page; a successful TCP connect is reachability
+/// evidence enough to list it.
+async fn tcp_reachable(ip: &str) -> bool {
+    for port in [443u16, 80] {
+        if tokio::time::timeout(Duration::from_secs(2), tokio::net::TcpStream::connect((ip, port))).await.map(|r| r.is_ok()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
 /// One discovery round: find, identify, remember, health-check. Returns a report for every device that is
 /// connected this round (see `is_connected`); remembered devices that are dark are kept in memory, not
 /// reported, until they come back.
@@ -904,7 +913,7 @@ pub async fn run_round(t: &RouterOsTarget, registry_file: &Path, listed_ips: &Ha
         checks.spawn(async move {
             let Some(ip) = k.ip.clone().filter(|i| safe_host(i)) else { return report_for(&k, false, None, None, None) };
             let pinged = ping(&ip).await;
-            let up = pinged.map(|(loss, _)| loss < 100.0).unwrap_or(false);
+            let up = pinged.map(|(loss, _)| loss < 100.0).unwrap_or(false) || tcp_reachable(&ip).await;
             let uptime = if up && k.snmp_ok && is_private(&ip) { snmp_identity(&ip).await.2 } else { None };
             report_for(&k, up, pinged.and_then(|p| p.1), pinged.map(|p| p.0), uptime)
         });
@@ -1154,34 +1163,6 @@ mod tests {
     }
 
     #[test]
-    fn an_ip_only_memory_entry_adopts_its_mac_instead_of_duplicating() {
-        let mut reg = Registry {
-            devices: vec![Known { key: "ip:10.20.0.11".into(), name: "CPE remote".into(), kind: "cpe".into(), ip: Some("10.20.0.11".into()), first_seen: 10, last_seen: 10, ..Default::default() }],
-        };
-        let c = Candidate { mac: Some("aa:bb:cc:00:00:11".into()), ip: Some("10.20.0.11".into()), strength: Some(Strength::Strong), ..Default::default() };
-        let seen = update_registry(&mut reg, &[c], 20, |_| (None, None, None, None));
-        assert_eq!(reg.devices.len(), 1);
-        assert_eq!(reg.devices[0].key, "mac:aa:bb:cc:00:00:11");
-        assert_eq!(reg.devices[0].mac.as_deref(), Some("aa:bb:cc:00:00:11"));
-        assert!(seen.contains("mac:aa:bb:cc:00:00:11"));
-    }
-
-    #[test]
-    fn two_memory_entries_for_one_radio_coalesce() {
-        let mut reg = Registry {
-            devices: vec![
-                Known { key: "ip:10.20.0.11".into(), name: "CPE remote".into(), kind: "cpe".into(), ip: Some("10.20.0.11".into()), first_seen: 5, last_seen: 5, ..Default::default() },
-                Known { key: "mac:aa:bb:cc:00:00:11".into(), name: "CPE510".into(), kind: "cpe".into(), mac: Some("aa:bb:cc:00:00:11".into()), ip: Some("10.20.0.11".into()), model: Some("CPE510".into()), first_seen: 9, last_seen: 9, identified: true, ..Default::default() },
-            ],
-        };
-        reg.coalesce();
-        assert_eq!(reg.devices.len(), 1);
-        assert_eq!(reg.devices[0].key, "mac:aa:bb:cc:00:00:11");
-        assert_eq!(reg.devices[0].model.as_deref(), Some("CPE510"));
-        assert_eq!(reg.devices[0].first_seen, 5);
-    }
-
-    #[test]
     fn only_connected_devices_are_reported() {
         let macs: HashSet<String> = ["aa:bb:cc:dd:ee:01".into()].into_iter().collect();
         let ips: HashSet<String> = ["192.168.88.21".into()].into_iter().collect();
@@ -1196,5 +1177,48 @@ mod tests {
         assert!(is_connected(&mk(false, None, Some("192.168.88.21")), &macs, &ips), "neighbour-sighted by address");
         assert!(!is_connected(&mk(false, Some("aa:bb:cc:dd:ee:99"), Some("10.20.0.11")), &macs, &ips), "only seeded by a bypass entry and no probe answered");
         assert!(!is_connected(&mk(false, None, None), &macs, &ips), "remembered only, nothing answered");
+    }
+
+    #[test]
+    fn a_device_known_by_address_and_by_mac_becomes_one_entry() {
+        let mut reg = Registry::default();
+        reg.devices.push(Known {
+            key: "ip:10.20.0.11".into(),
+            ip: Some("10.20.0.11".into()),
+            name: "CPE remote".into(),
+            kind: "cpe".into(),
+            ..Default::default()
+        });
+        reg.devices.push(Known {
+            key: "mac:c0:3a:55:fd:a9:e8".into(),
+            mac: Some("c0:3a:55:fd:a9:e8".into()),
+            ip: Some("10.20.0.11".into()),
+            name: "CPE510".into(),
+            kind: "cpe".into(),
+            model: Some("CPE510".into()),
+            ..Default::default()
+        });
+        let cands =
+            vec![Candidate { mac: Some("c0:3a:55:fd:a9:e8".into()), ip: Some("10.20.0.11".into()), strength: Some(Strength::Strong), ..Default::default() }];
+        update_registry(&mut reg, &cands, 1_800_000_000, |_| (None, None, None, None));
+        assert_eq!(reg.devices.len(), 1, "one radio, one entry: {:?}", reg.devices.iter().map(|d| &d.key).collect::<Vec<_>>());
+        assert_eq!(reg.devices[0].key, "mac:c0:3a:55:fd:a9:e8");
+        assert_eq!(reg.devices[0].model.as_deref(), Some("CPE510"));
+    }
+
+    #[test]
+    fn a_bypass_entry_borrows_its_address_from_the_host_table() {
+        let hosts = json!([{ "mac-address": "AA:BB:CC:00:00:01", "address": "10.20.0.12", "bypassed": "true" }]);
+        let bind = json!([{ "type": "bypassed", "mac-address": "AA:BB:CC:00:00:01", "comment": "EAP225 remote" }]);
+        let (_, bypassed) = hotspot_split(&hosts, &bind);
+        assert_eq!(bypassed.len(), 1);
+        assert_eq!(bypassed[0].ip.as_deref(), Some("10.20.0.12"));
+        assert_eq!(bypassed[0].hostname.as_deref(), Some("EAP225 remote"));
+    }
+
+    #[test]
+    fn tp_link_eap_addresses_count_as_gear() {
+        assert!(looks_like_gear(None, Some("10:5a:95:51:eb:34")), "remote EAP225 OUI");
+        assert!(looks_like_gear(None, Some("6c:4c:bc:d2:e5:1c")), "main EAP225 OUI");
     }
 }

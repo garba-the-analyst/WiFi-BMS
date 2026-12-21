@@ -46,6 +46,10 @@ pub struct ClientReport {
     pub rx_bytes: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tx_bytes: Option<i64>,
+    /// Where the router saw this client arrive (`wifi:<iface>` or `server:<hotspot>`), for attributing
+    /// the client to the access point it came through. Local to the agent; never sent to the platform.
+    #[serde(skip)]
+    pub origin: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -615,6 +619,7 @@ pub fn router_clients(active: &Value, hosts: &Value, registration: &Value, lease
                     connected_s: h.get("uptime").and_then(Value::as_str).and_then(parse_ros_duration),
                     rx_bytes: h.get("bytes-out").and_then(num).map(|v| v as i64),
                     tx_bytes: h.get("bytes-in").and_then(num).map(|v| v as i64),
+                    origin: h.get("server").and_then(Value::as_str).map(|s| format!("server:{s}")),
                     ..Default::default()
                 },
             );
@@ -636,6 +641,7 @@ pub fn router_clients(active: &Value, hosts: &Value, registration: &Value, lease
             if e.ip.is_none() {
                 e.ip = ip;
             }
+            e.origin = r.get("interface").and_then(Value::as_str).map(|i| format!("wifi:{i}")).or(e.origin.take());
         }
     }
     // Signed-in customers are authoritative for the name, address and bytes used.
@@ -650,11 +656,38 @@ pub fn router_clients(active: &Value, hosts: &Value, registration: &Value, lease
             e.connected_s = a.get("uptime").and_then(Value::as_str).and_then(parse_ros_duration).or(e.connected_s);
             e.rx_bytes = a.get("bytes-out").and_then(num).map(|v| v as i64); // the router's "out" is what the customer received
             e.tx_bytes = a.get("bytes-in").and_then(num).map(|v| v as i64);
+            if e.origin.is_none() {
+                e.origin = a.get("server").and_then(Value::as_str).map(|s| format!("server:{s}"));
+            }
         }
     }
     let mut out: Vec<ClientReport> = by_mac.into_values().collect();
     out.sort_by(|a, b| a.mac.cmp(&b.mac));
     out
+}
+
+/// Move customers off the router's list onto the access point they actually came through: built-in Wi-Fi
+/// registrations stay on the router, `hotspot1` sessions belong to the access point on the main LAN
+/// (192.168.88.x), and `hotspot-remote` sessions to the one behind the far radio (10.20.x). Anything that
+/// cannot be placed stays on the router. Each client ends up under exactly one device.
+pub fn attribute_clients(reports: &mut [DeviceReport]) {
+    let Some(ri) = reports.iter().position(|r| r.kind == "router" && r.key.starts_with("router:")) else { return };
+    let Some(all) = reports[ri].clients.take() else { return };
+    let mut keep = Vec::new();
+    for c in all {
+        let prefix: Option<&str> = match c.origin.as_deref() {
+            Some(o) if o.starts_with("wifi:") => None,
+            Some("server:hotspot-remote") => Some("10.20."),
+            Some("server:hotspot1") => Some("192.168.88."),
+            _ => None,
+        };
+        let target = prefix.and_then(|p| reports.iter().position(|r| r.kind == "ap" && r.ip.as_deref().map(|i| i.starts_with(p)).unwrap_or(false)));
+        match target {
+            Some(ti) => reports[ti].clients.get_or_insert_with(Vec::new).push(c),
+            None => keep.push(c),
+        }
+    }
+    reports[ri].clients = Some(keep);
 }
 
 pub async fn collect_routeros(t: &RouterOsTarget) -> Result<DeviceReport, String> {
@@ -766,6 +799,7 @@ pub fn attach_omada_clients(devices: &mut [DeviceReport], v: &Value) {
                 connected_s: first_num(&c, &["uptime"]).map(|x| x as i64),
                 rx_bytes: first_num(&c, &["trafficDown"]).map(|x| x as i64),
                 tx_bytes: first_num(&c, &["trafficUp"]).map(|x| x as i64),
+                origin: None,
             });
         }
     }
@@ -854,40 +888,6 @@ pub async fn collect_all(cfg: &DevicesConfig) -> (Vec<DeviceReport>, Vec<ErrorEv
     }
     reports.sort_by(|a, b| a.key.cmp(&b.key));
     (reports, problems)
-}
-
-/// Move each of the router's clients onto the access point it is actually on, so the platform can show
-/// who is connected to what. The router collector sees every client in its tables; where it came from is
-/// judged by segment: clients on the router's own radio (they carry a signal from its registration table)
-/// stay on the router, clients addressed in the remote segment (`10.20.`) belong to that segment's access
-/// point, and clients on the main LAN (`192.168.88.`) belong to the main access point. With no access
-/// point reported for a segment, its clients stay on the router.
-pub fn attribute_clients(reports: &mut [DeviceReport]) {
-    let Some(ri) = reports.iter().position(|r| r.key.starts_with("router:")) else { return };
-    let ap_in = |net: &str| reports.iter().position(|r| r.kind == "ap" && r.ip.as_deref().map(|i| i.starts_with(net)).unwrap_or(false));
-    let remote_ap = ap_in("10.20.");
-    let main_ap = ap_in("192.168.88.");
-    if remote_ap.is_none() && main_ap.is_none() {
-        return;
-    }
-    let clients = reports[ri].clients.take().unwrap_or_default();
-    let mut kept = Vec::new();
-    for c in clients {
-        let target = if c.signal_dbm.is_some() {
-            None // on the router's own radio: the registration table gave its signal
-        } else if c.ip.as_deref().map(|i| i.starts_with("10.20.")).unwrap_or(false) {
-            remote_ap
-        } else if c.ip.as_deref().map(|i| i.starts_with("192.168.88.")).unwrap_or(false) {
-            main_ap
-        } else {
-            None
-        };
-        match target {
-            Some(ti) => reports[ti].clients.get_or_insert_with(Vec::new).push(c),
-            None => kept.push(c),
-        }
-    }
-    reports[ri].clients = Some(kept);
 }
 
 #[cfg(test)]
@@ -1105,29 +1105,39 @@ mod tests {
     }
 
     #[test]
-    fn clients_are_attributed_to_their_access_point() {
-        let client = |mac: &str, ip: Option<&str>, signal: Option<f64>| ClientReport { mac: mac.into(), ip: ip.map(str::to_string), signal_dbm: signal, ..Default::default() };
+    fn router_clients_carry_their_origin() {
+        let active = json!([{ "mac-address": "AA:BB:CC:00:00:01", "address": "10.20.3.242", "user": "tkremote", "server": "hotspot-remote" }]);
+        let hosts = json!([{ "mac-address": "AA:BB:CC:00:00:01", "address": "10.20.3.242", "server": "hotspot-remote" }]);
+        let registration = json!([{ "mac-address": "AA:BB:CC:00:00:02", "interface": "wlan1", "signal-strength": "-50dBm@6Mbps" }]);
+        let c = router_clients(&active, &hosts, &registration, &json!([]));
+        let by_mac = |m: &str| c.iter().find(|x| x.mac == m).unwrap();
+        assert_eq!(by_mac("aa:bb:cc:00:00:01").origin.as_deref(), Some("server:hotspot-remote"));
+        assert_eq!(by_mac("aa:bb:cc:00:00:02").origin.as_deref(), Some("wifi:wlan1"));
+    }
+
+    #[test]
+    fn clients_are_attributed_to_the_access_point_they_came_through() {
+        let client = |mac: &str, origin: Option<&str>| ClientReport { mac: mac.into(), origin: origin.map(str::to_string), ..Default::default() };
+        let ap = |key: &str, ip: &str| DeviceReport { key: key.into(), kind: "ap".into(), ip: Some(ip.into()), ..Default::default() };
         let mut reports = vec![
             DeviceReport {
                 key: "router:MikroTik router".into(),
                 kind: "router".into(),
                 clients: Some(vec![
-                    client("aa:bb:cc:00:00:01", Some("10.10.0.9"), Some(-60.0)), // on the MikroTik's own radio (signal from its registration table)
-                    client("aa:bb:cc:00:00:02", Some("10.20.3.50"), None),        // remote segment: the far access point
-                    client("aa:bb:cc:00:00:03", Some("192.168.88.50"), None),     // main LAN: the near access point
-                    client("aa:bb:cc:00:00:04", None, None),                      // unknown origin: stays on the router
+                    client("aa:aa:aa:aa:aa:01", Some("wifi:wlan1")),
+                    client("aa:aa:aa:aa:aa:02", Some("server:hotspot1")),
+                    client("aa:aa:aa:aa:aa:03", Some("server:hotspot-remote")),
+                    client("aa:aa:aa:aa:aa:04", None),
                 ]),
                 ..Default::default()
             },
-            DeviceReport { key: "mac:6c:4c:bc:d2:e5:1c".into(), kind: "ap".into(), ip: Some("192.168.88.21".into()), ..Default::default() },
-            DeviceReport { key: "mac:10:5a:95:51:eb:34".into(), kind: "ap".into(), ip: Some("10.20.0.12".into()), ..Default::default() },
-            DeviceReport { key: "mac:c0:3a:55:fd:a6:40".into(), kind: "cpe".into(), ip: Some("10.20.0.10".into()), ..Default::default() },
+            ap("mac:6c:4c:bc:d2:e5:1c", "192.168.88.21"),
+            ap("mac:10:5a:95:51:eb:34", "10.20.3.247"),
         ];
         attribute_clients(&mut reports);
-        let macs = |r: &DeviceReport| r.clients.as_ref().map(|cs| cs.iter().map(|c| c.mac.clone()).collect::<Vec<_>>()).unwrap_or_default();
-        assert_eq!(macs(&reports[0]), vec!["aa:bb:cc:00:00:01", "aa:bb:cc:00:00:04"], "router keeps its own radio's clients and the unattributable");
-        assert_eq!(macs(&reports[1]), vec!["aa:bb:cc:00:00:03"], "main-LAN clients move to the main AP");
-        assert_eq!(macs(&reports[2]), vec!["aa:bb:cc:00:00:02"], "remote-segment clients move to the remote AP");
-        assert!(reports[3].clients.is_none(), "infrastructure reports are untouched");
+        let macs = |r: &DeviceReport| r.clients.as_ref().unwrap().iter().map(|c| c.mac.clone()).collect::<Vec<_>>();
+        assert_eq!(macs(&reports[0]), vec!["aa:aa:aa:aa:aa:01", "aa:aa:aa:aa:aa:04"], "built-in Wi-Fi and unplaced clients stay on the router");
+        assert_eq!(macs(&reports[1]), vec!["aa:aa:aa:aa:aa:02"], "hotspot1 sessions belong to the main access point");
+        assert_eq!(macs(&reports[2]), vec!["aa:aa:aa:aa:aa:03"], "hotspot-remote sessions belong to the far access point");
     }
 }
