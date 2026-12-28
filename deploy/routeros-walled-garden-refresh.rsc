@@ -36,8 +36,12 @@
   } \
 }
 
-# Korapay/Korahq and Bachs payment pages and the Webflow CDN behind the marketing site.
-:local payHosts {"api.korapay.com";"checkout.korapay.com";"dashboard.korapay.com";"korapay.com";"korahq.com";"www.korahq.com";"cdn.webflow.com";"checkout.bachs.io";"sandbox-checkout.bachs.io";"api.bachs.io";"sandbox-api.bachs.io"}; \
+# Korapay/Korahq, Bachs, OPay (Korapay's "Pay with OPay" page lives on opaycheckout.com), Flutterwave and Monnify
+# payment pages, and the Webflow CDN behind the marketing site. A name that does not exist is only logged, never fatal.
+# A phone's captive-portal sheet can reach ONLY addresses listed here: a payment page that works in the normal
+# browser (over mobile data) but fails inside the Wi-Fi login sheet is missing a host. Find it with
+# deploy/routeros-walled-garden-learn.rsc and add the name to the list below.
+:local payHosts {"api.korapay.com";"checkout.korapay.com";"dashboard.korapay.com";"korapay.com";"korahq.com";"www.korahq.com";"cdn.webflow.com";"checkout.bachs.io";"sandbox-checkout.bachs.io";"api.bachs.io";"sandbox-api.bachs.io";"bachs.io";"www.bachs.io";"cdn.bachs.io";"assets.bachs.io";"static.korapay.com";"merchant-api.korapay.com";"express.opaycheckout.com";"opaycheckout.com";"www.opaycheckout.com";"checkout.opaycheckout.com";"cashierapi.operapay.com";"operapay.com";"api.flutterwave.com";"checkout.flutterwave.com";"checkout.monnify.com";"api.monnify.com"}; \
 :foreach h in=$payHosts do={ \
   :do { \
     :local ip [:resolve $h]; \

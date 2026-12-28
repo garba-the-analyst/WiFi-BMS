@@ -549,3 +549,23 @@ abandoned passes expired so the admin screens agree; reconnecting is refused imm
 - **A gap in the live graph is correct behaviour** when the site sent nothing. Do not "fix" it by drawing zeros.
 - **Prefer `radclient` + a fresh portal ticket** over guessing. It isolates the
   FreeRADIUS/agent path from the phone and the router.
+
+## 18. Payment works over mobile data but fails inside the Wi-Fi login sheet
+
+Symptom: a customer connected to the Wi-Fi taps a pay button. The provider's page (Bachs, Korapay/OPay...)
+half-loads, then the phone says "Hotspot login cannot open the page because it could not establish a secure
+connection". The same payment works when the phone uses mobile data, and the code arrives.
+
+Cause: before login the phone's login sheet is tied to the Wi-Fi and can reach only the addresses in the hotspot
+walled garden. A provider's page pulls from several hosts (checkout, API, assets, and for "Pay with OPay" the
+`opaycheckout.com` pages). One missing host breaks the page. A phone that falls back to mobile data hides the
+problem, which is why it works "outside" the Wi-Fi; a customer with no data cannot pay at all.
+
+Fix:
+1. Paste `deploy/routeros-walled-garden-refresh.rsc` on the router (it now includes OPay, more Bachs/Korapay,
+   Flutterwave and Monnify hosts). Do this on every site's router, and again after any provider change.
+2. If a page still fails in the login sheet, run `deploy/routeros-walled-garden-learn.rsc` (PART A, try the payment
+   from an un-logged-in phone, PART B, PART C). It prints the addresses the page tried that are not allowed; add
+   their names to the refresh script's `payHosts` list and run it again.
+3. Prefer bank transfer for customers: the account number is shown on our own page, which is always reachable.
+   That needs a transfer-capable provider (Paystack, Flutterwave, Monnify or Korapay); Bachs is hosted-only.
