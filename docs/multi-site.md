@@ -74,3 +74,20 @@ The code is white-label: nothing is hard-coded to one business except the text i
 
 A second business can instead share your server (`create-tenant` again; row-level security keeps the two apart) but then you carry
 their data and uptime. Prefer separate deployments for paying clients.
+
+## Separate plans, prices and vouchers per site
+
+Example: the neighbourhood site sells internet only; the Site 2 workspace sells internet plus power, desk and comfort,
+so its prices are higher.
+
+1. Admin → Plans → create a plan for each site (e.g. `Home 1 hour` at ₦100, `Workspace 1 hour` at ₦300).
+2. For each plan choose **Only some sites** and tick just its own site. Customers see only their site's plans.
+3. Vouchers issued by staff are issued **for a site** and a plan sold there.
+4. A voucher (or a wallet purchase) **only works at sites where its plan is sold**. A neighbourhood code used in the
+   workspace is refused with "this code is for a different site". This is checked when the customer connects and again when
+   the router asks for permission.
+
+Keep one plan per site. A single plan ticked for two sites with different prices can be bought at the cheaper site and then
+used at the other, because the voucher belongs to the plan, not the price.
+An outside access point on the same site shares that site's plans; to price it separately it needs its own site (own router
+or hotspot server) and its own plans.

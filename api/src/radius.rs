@@ -25,7 +25,7 @@ use uuid::Uuid;
 use crate::auth::{bearer, ct_eq, new_token, sha256_hex};
 use crate::codes::{new_access_code, normalise_code};
 use crate::db::{audit, tenant_id_by_slug, tenant_tx};
-use crate::entitlements_db::{load_for_update, load_usable_for_update, now_secs, save, site_tz_offset, Subject};
+use crate::entitlements_db::{keep_sold_at, load_for_update, load_usable_for_update, now_secs, save, site_tz_offset, Subject};
 use crate::error::{AppError, Result};
 use crate::fingerprint::{identify, Clues};
 use crate::tether::{assess, Observation, Response};
@@ -147,6 +147,10 @@ pub async fn create_ticket(
     // Is there anything to connect with right now?
     let now = now_secs();
     let mut ents = load_usable_for_update(conn, subject).await?;
+    let elsewhere = keep_sold_at(conn, &mut ents, site_id).await?;
+    if ents.is_empty() && elsewhere > 0 {
+        return Err(AppError::BadRequest("this code is for a different site and does not work here. Buy a plan on this site's page".into()));
+    }
     for l in ents.iter_mut() {
         l.ent.refresh_status(now);
     }
@@ -321,6 +325,7 @@ pub async fn authorize(state: &AppState, node: NodeCtx, req: AuthorizeRequest) -
 
     // Pick the purchase that expires soonest, and refresh stale statuses.
     let mut loaded = load_usable_for_update(&mut tx, subject).await?;
+    keep_sold_at(&mut tx, &mut loaded, node.site_id).await?;
     for l in loaded.iter_mut() {
         l.ent.refresh_status(now);
         save(&mut tx, l).await?;
