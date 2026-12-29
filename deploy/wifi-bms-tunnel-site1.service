@@ -1,0 +1,22 @@
+# WiFi-BMS reverse tunnel: main site PC -> VPS (holds 127.0.0.1:2223 on the VPS).
+# Install ON THE MAIN SITE PC (as the waste2light user, with sudo for the unit):
+#   sudo apt install -y autossh
+#   mkdir -p ~/.ssh && chmod 700 ~/.ssh
+#   echo 'ssh-ed25519 AAAA... wifi-bms-site1-tunnel@main-site-pc' >> ~/.ssh/authorized_keys  # (done on VPS by tunnel user instead — see docs)
+#   sudo cp deploy/wifi-bms-tunnel-site1.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now wifi-bms-tunnel-site1
+# The operator PC connects with:  ssh site1      (and site2 / vps)
+[Unit]
+Description=WiFi-BMS reverse tunnel to VPS (main site PC :2223)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=waste2light
+Environment=AUTOSSH_GATETIME=0
+ExecStart=/usr/bin/autossh -M 0 -N -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes -o StrictHostKeyChecking=accept-new -i /home/waste2light/.ssh/wifi-bms-site1-tunnel -p 22 -R 127.0.0.1:2223:127.0.0.1:22 tunnel@89.167.81.89
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

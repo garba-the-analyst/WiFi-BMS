@@ -124,6 +124,15 @@ Samples are kept 7 days, devices not seen for 30 days are removed.
 
 ## Remote access to the site PC
 
+> **Current setup (operator PC as the hub, Dec 2026).** Each site PC holds a reverse SSH tunnel to the VPS
+> (loopback ports only): site-2 on `127.0.0.1:2222`, main site on `127.0.0.1:2223`, via a locked-down
+> `tunnel@` user on the VPS (`PermitListen` restricted to those two ports, `ForceCommand /bin/false`).
+> From the operator PC: `ssh vps` (root, VPS itself), `ssh site2`, `ssh site1`. Keys: `~/.ssh/wifi-bms-tunnel`
+> (operator→site PCs), `~/.ssh/wifi-bms-site1-tunnel` (main PC→VPS tunnel user, private key held on the
+> operator PC until installed on the main PC). The main-hold service is `deploy/wifi-bms-tunnel-site1.service`
+> (autossh, installed on the main PC). If a site alias refuses with "Connection refused", that site's tunnel
+> service is down — check `systemctl status wifi-bms-tunnel*` / `autossh` on the site PC, not the VPS.
+
 The site PC sits behind the customer's router with no public address, so nothing on the internet can open a
 connection *to* it. It has to dial out and keep that connection open. **Tailscale** is the least work: it needs no
 port forwarding and no router change, and it also gives the site PC a stable private address and name.
