@@ -98,6 +98,30 @@ pub async fn load_usable_for_update(conn: &mut PgConnection, subject: Subject) -
     rows.iter().map(from_row).collect()
 }
 
+/// Keep only the purchases whose plan is sold at this site (a plan with no `plan_sites` rows is sold everywhere).
+/// This is what keeps a cheap neighbourhood voucher from working in the workspace, and the other way round.
+/// Returns how many were set aside, so the caller can say "this code is for another site" instead of "nothing left".
+pub async fn keep_sold_at(conn: &mut PgConnection, list: &mut Vec<Loaded>, site_id: Uuid) -> Result<usize> {
+    if list.is_empty() {
+        return Ok(0);
+    }
+    let ids: Vec<Uuid> = list.iter().map(|l| l.id).collect();
+    let ok: std::collections::HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT e.id FROM entitlements e WHERE e.id = ANY($1)
+           AND (NOT EXISTS (SELECT 1 FROM plan_sites x WHERE x.plan_id = e.plan_id)
+                OR EXISTS (SELECT 1 FROM plan_sites x WHERE x.plan_id = e.plan_id AND x.site_id = $2))",
+    )
+    .bind(&ids)
+    .bind(site_id)
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect();
+    let before = list.len();
+    list.retain(|l| ok.contains(&l.id));
+    Ok(before - list.len())
+}
+
 pub async fn load_for_update(conn: &mut PgConnection, id: Uuid) -> Result<Loaded> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!("{SELECT} WHERE id = $1 FOR UPDATE"))).bind(id).fetch_optional(conn).await?.ok_or(AppError::NotFound)?;
     from_row(&row)

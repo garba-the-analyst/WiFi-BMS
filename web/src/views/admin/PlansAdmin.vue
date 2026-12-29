@@ -39,7 +39,7 @@
             <label style="display:flex;align-items:center;gap:8px;min-width:200px;margin:0"><input type="checkbox" v-model="form.picked[s.id].on" /> {{ s.name }}</label>
             <input v-if="form.picked[s.id].on" v-model.number="form.picked[s.id].price" type="number" min="0" step="1" :placeholder="'₦' + form.price + ' (base price)'" :aria-label="'Price at ' + s.name" style="max-width:200px" />
           </div>
-          <p class="muted small" style="margin:0">Leave a site's price empty to use the plan's price above. New sites do not get this plan until you tick them.</p>
+          <p class="muted small" style="margin:0">Leave a site's price empty to use the plan's price above. New sites do not get this plan until you tick them. A voucher only works at the sites where its plan is sold. For fully separate prices (workspace vs neighbourhood), make one plan per site and tick only that site: a plan shared by two sites could be bought at the cheaper site and used at the other.</p>
         </div>
       </div>
       <p class="small" style="margin:0"><strong>Summary:</strong> {{ preview }}</p>

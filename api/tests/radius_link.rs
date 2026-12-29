@@ -509,3 +509,43 @@ async fn a_pass_with_no_away_rule_survives_a_long_absence() {
     drop(c);
     assert_eq!(w.ent(ent_id).await.0, "active");
 }
+
+#[tokio::test]
+async fn a_voucher_only_works_at_the_sites_that_sell_its_plan() {
+    let Some(w) = world().await else { return };
+    let workspace: Uuid = sqlx::query_scalar("INSERT INTO sites (tenant_id, name, slug) VALUES ($1, 'Workspace', 'workspace') RETURNING id")
+        .bind(w.tenant)
+        .fetch_one(&w.admin)
+        .await
+        .unwrap();
+    let code = w.buy(&plan(PlanKind::Time, Some(3600), None)).await;
+
+    // Sold everywhere (no plan_sites rows): works at both sites.
+    assert_eq!(w.connect(&code, MAC1).await.0, StatusCode::OK);
+
+    // Now the plan is sold at the workspace only: the neighbourhood site refuses it, with a clear reason.
+    sqlx::query("INSERT INTO plan_sites (tenant_id, plan_id, site_id, price_kobo) VALUES ($1, $2, $3, 50000)")
+        .bind(w.tenant)
+        .bind(w.plan_id)
+        .bind(workspace)
+        .execute(&w.admin)
+        .await
+        .unwrap();
+    let (s, v) = w.connect(&code, MAC1).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"].as_str().unwrap_or("").contains("different site"), "{v}");
+
+    // ...and the workspace accepts it.
+    let body = json!({ "site": "workspace", "mac": MAC1, "code": code, "accept_terms": true });
+    let (s, v) = w
+        .call(
+            Request::post(format!("/v1/t/{}/connect", w.slug))
+                .header("content-type", "application/json")
+                .header("user-agent", UA_ANDROID)
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let _ = w.site_id;
+}
