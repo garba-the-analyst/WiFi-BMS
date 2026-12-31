@@ -197,6 +197,9 @@ pub async fn create_ticket(
     .bind(TICKET_TTL_SECS as f64)
     .execute(&mut *conn)
     .await?;
+    if let Some(acct) = account_id {
+        crate::db::note_registered_site(conn, acct, site_id).await?;
+    }
     audit(
         conn,
         tenant,

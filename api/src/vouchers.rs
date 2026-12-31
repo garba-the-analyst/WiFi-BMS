@@ -126,6 +126,9 @@ pub async fn manual_sale(st: &AppState, tenant: &str, h: &HeaderMap, req: Manual
     .bind(a.id)
     .fetch_one(&mut *tx)
     .await?;
+    if let Some(acct) = acct_id {
+        crate::db::note_registered_site(&mut tx, acct, site).await?;
+    }
     let ent = grant(&mut tx, a.tenant, order_id, req.plan_id, &plan.plan, subject).await?;
     audit(
         &mut tx,

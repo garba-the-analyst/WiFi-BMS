@@ -5,30 +5,30 @@
     <Notice v-if="!isOwner" kind="warn" text="Only owners can send refunds. You can review requests and decline them." />
 
     <div v-if="tab === 'queue'" class="panel tablewrap"><table>
-      <thead><tr><th>Requested</th><th>Order</th><th>Phone</th><th class="right">Amount</th><th>Reason</th><th></th></tr></thead>
+      <thead><tr><th>Requested</th><th>Order</th><th>Site</th><th>Phone</th><th class="right">Amount</th><th>Reason</th><th></th></tr></thead>
       <tbody>
-        <tr v-for="r in queue" :key="r.id"><td>{{ when(r.created_at) }}</td><td class="mono small">{{ r.reference }}<br /><span class="muted">{{ r.purpose === 'topup' ? 'wallet top-up' : 'plan' }} · {{ r.paid_with }}</span></td><td>{{ r.phone }}</td><td class="right">{{ naira(r.amount_kobo) }}</td><td style="max-width:260px">{{ r.reason || '–' }}</td>
+        <tr v-for="r in queue" :key="r.id"><td>{{ when(r.created_at) }}</td><td class="mono small">{{ r.reference }}<br /><span class="muted">{{ r.purpose === 'topup' ? 'wallet top-up' : 'plan' }} · {{ r.paid_with }}</span></td><td><span v-if="r.site" class="chip">{{ r.site }}</span></td><td>{{ r.phone }}</td><td class="right">{{ naira(r.amount_kobo) }}</td><td style="max-width:260px">{{ r.reason || '–' }}</td>
           <td class="nowrap"><button class="btn small" :disabled="busy || !isOwner" @click="refund(r.order_id, r.amount_kobo)">Refund</button> <button class="btn ghost small" :disabled="busy" @click="decline(r.id)">Decline</button></td></tr>
-        <tr v-if="!queue.length"><td colspan="6" class="muted">No refund requests waiting.</td></tr>
+        <tr v-if="!queue.length"><td colspan="7" class="muted">No refund requests waiting.</td></tr>
       </tbody></table></div>
 
     <template v-if="tab === 'orders'">
       <div class="row" style="margin-bottom:12px"><input v-model="q" type="search" placeholder="Search reference or phone" style="max-width:260px" aria-label="Search orders" />
         <select v-model="status" style="max-width:200px" aria-label="Status"><option value="">All statuses</option><option v-for="s in statuses" :key="s" :value="s">{{ s }}</option></select></div>
       <div class="panel tablewrap"><table>
-        <thead><tr><th>Date</th><th>Reference</th><th>What</th><th>Phone</th><th class="right">Amount</th><th>Status</th><th></th></tr></thead>
+        <thead><tr><th>Date</th><th>Reference</th><th>Site</th><th>What</th><th>Phone</th><th class="right">Amount</th><th>Status</th><th></th></tr></thead>
         <tbody>
-          <tr v-for="o in orders" :key="o.id"><td>{{ when(o.created_at) }}</td><td class="mono small">{{ o.reference }}</td><td>{{ o.plan }}<br /><span class="muted small">{{ o.paid_with }}</span></td><td>{{ o.phone }}</td><td class="right">{{ naira(o.amount_kobo) }}</td>
+          <tr v-for="o in orders" :key="o.id"><td>{{ when(o.created_at) }}</td><td class="mono small">{{ o.reference }}</td><td><span v-if="o.site" class="chip">{{ o.site }}</span></td><td>{{ o.plan }}<br /><span class="muted small">{{ o.paid_with }}</span></td><td>{{ o.phone }}</td><td class="right">{{ naira(o.amount_kobo) }}</td>
             <td><span :class="['chip', chip(o.status)]">{{ o.status }}</span><span v-if="o.refund_status" class="chip" style="margin-left:4px">refund: {{ o.refund_status }}</span></td>
             <td><button v-if="refundable(o)" class="btn ghost small" :disabled="busy || !isOwner" @click="refund(o.id, o.amount_kobo)">Refund</button></td></tr>
-          <tr v-if="!orders.length"><td colspan="7" class="muted">No orders.</td></tr>
+          <tr v-if="!orders.length"><td colspan="8" class="muted">No orders.</td></tr>
         </tbody></table></div>
     </template>
 
     <div v-if="tab === 'history'" class="panel tablewrap"><table>
-      <thead><tr><th>Date</th><th>Order</th><th class="right">Amount</th><th>Result</th><th>Method</th><th>Note</th></tr></thead>
-      <tbody><tr v-for="r in history" :key="r.id"><td>{{ when(r.decided_at || r.created_at) }}</td><td class="mono small">{{ r.reference }}</td><td class="right">{{ naira(r.amount_kobo) }}</td><td><span :class="['chip', r.status === 'processed' ? 'ok' : r.status === 'failed' ? 'bad' : '']">{{ r.status }}</span></td><td>{{ r.method || '–' }}</td><td>{{ r.note || '' }}</td></tr>
-        <tr v-if="!history.length"><td colspan="6" class="muted">No refunds yet.</td></tr></tbody></table></div>
+      <thead><tr><th>Date</th><th>Order</th><th>Site</th><th class="right">Amount</th><th>Result</th><th>Method</th><th>Note</th></tr></thead>
+      <tbody><tr v-for="r in history" :key="r.id"><td>{{ when(r.decided_at || r.created_at) }}</td><td class="mono small">{{ r.reference }}</td><td><span v-if="r.site" class="chip">{{ r.site }}</span></td><td class="right">{{ naira(r.amount_kobo) }}</td><td><span :class="['chip', r.status === 'processed' ? 'ok' : r.status === 'failed' ? 'bad' : '']">{{ r.status }}</span></td><td>{{ r.method || '–' }}</td><td>{{ r.note || '' }}</td></tr>
+        <tr v-if="!history.length"><td colspan="7" class="muted">No refunds yet.</td></tr></tbody></table></div>
   </div>
 </template>
 <script setup>

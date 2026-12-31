@@ -22,11 +22,11 @@
     </div>
 
     <div class="cols2" style="grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)">
-      <div class="panel tablewrap"><table><thead><tr><th>When</th><th>Source</th><th>What happened</th><th class="right">7 d</th></tr></thead><tbody>
+      <div class="panel tablewrap"><table><thead><tr><th>When</th><th>Source</th><th>Site</th><th>What happened</th><th class="right">7 d</th></tr></thead><tbody>
         <tr v-for="e in rows" :key="e.id" tabindex="0" :style="{ cursor: 'pointer', background: sel?.id === e.id ? 'var(--soft)' : '' }" @click="show(e.id)" @keydown.enter="show(e.id)">
-          <td class="nowrap small">{{ ago(e.ts) }}</td><td><span :class="['chip', sevClass(e.severity)]">{{ e.source }}</span></td>
+          <td class="nowrap small">{{ ago(e.ts) }}</td><td><span :class="['chip', sevClass(e.severity)]">{{ e.source }}</span></td><td><span v-if="e.site" class="chip">{{ e.site }}</span></td>
           <td><span class="mono small">{{ e.code }}</span><div class="small">{{ e.message.slice(0, 110) }}{{ e.message.length > 110 ? '…' : '' }}</div></td><td class="right">{{ e.same_7d }}</td></tr>
-        <tr v-if="!rows.length"><td colspan="4" class="muted">Nothing here. That is good news.</td></tr></tbody></table>
+        <tr v-if="!rows.length"><td colspan="5" class="muted">Nothing here. That is good news.</td></tr></tbody></table>
         <button v-if="rows.length >= 100" class="btn ghost small" style="margin-top:8px" @click="more">Older</button></div>
 
       <div v-if="sel" class="panel stack">

@@ -437,6 +437,7 @@ pub async fn topup(st: &AppState, tenant_slug: &str, headers: &HeaderMap, req: T
     .bind(auto_plan)
     .fetch_one(&mut *tx)
     .await?;
+    crate::db::note_registered_site(&mut tx, acct, site_id).await?;
     let t = sqlx::query("SELECT payment_mode, paystack_subaccount FROM tenants WHERE id = $1").bind(tenant).fetch_one(&mut *tx).await?;
     let mode: String = t.try_get("payment_mode")?;
     let sub: Option<String> = t.try_get("paystack_subaccount")?;
@@ -553,6 +554,7 @@ pub(crate) async fn buy_in_tx(tx: &mut PgConnection, tenant: Uuid, acct: Uuid, s
     .bind(&phone)
     .fetch_one(&mut *tx)
     .await?;
+    crate::db::note_registered_site(&mut *tx, acct, site_id).await?;
     sqlx::query("INSERT INTO wallet_ledger (tenant_id, account_id, kind, amount_kobo, order_id, note) VALUES ($1, $2, 'purchase', $3, $4, $5)")
         .bind(tenant)
         .bind(acct)

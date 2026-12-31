@@ -258,6 +258,8 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
     let (interval, _) = range_of(range)?;
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let so = site_clause(&mut tx, site, "site_id").await?;
+    let so_reg = site_clause(&mut tx, site, "registered_site_id").await?;
+    let so_s = site_clause(&mut tx, site, "s.site_id").await?;
     let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT jsonb_build_object(
            'plan_sales_kobo', COALESCE((SELECT sum(amount_kobo) FROM orders WHERE purpose = 'plan' AND status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}), 0),
@@ -265,13 +267,13 @@ pub async fn overview(st: &AppState, tenant: &str, h: &HeaderMap, range: Option<
            'orders_paid',     (SELECT count(*) FROM orders WHERE status IN ('paid','provisioned') AND paid_at > now() - interval '{interval}'{so}),
            'orders_refund_flagged', (SELECT count(*) FROM orders WHERE status = 'refund_flagged'{so}),
            'online_now',      (SELECT count(*) FROM sessions WHERE ended_at IS NULL AND last_update_at > now() - interval '5 minutes'{so}),
-           'new_members',     (SELECT count(*) FROM accounts WHERE created_at > now() - interval '{interval}'),
+           'new_members',     (SELECT count(*) FROM accounts WHERE created_at > now() - interval '{interval}'{so_reg}),
            'bytes_in',        COALESCE((SELECT sum(bytes_in) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
            'bytes_out',       COALESCE((SELECT sum(bytes_out) FROM sessions WHERE started_at > now() - interval '{interval}'{so}), 0),
            'wan_rx_bytes',    COALESCE((SELECT sum(rx_bytes) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}), 0),
            'wan_tx_bytes',    COALESCE((SELECT sum(tx_bytes) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}), 0),
            'wan_since',       (SELECT min(bucket) FROM wan_usage WHERE bucket > now() - interval '{interval}'{so}),
-           'tether_flags',    (SELECT count(*) FROM tethering_flags WHERE ts > now() - interval '{interval}'),
+           'tether_flags',    (SELECT count(*) FROM tethering_flags f JOIN sessions s ON s.id = f.session_id WHERE f.ts > now() - interval '{interval}'{so_s}),
            'wallet_float_kobo', COALESCE((SELECT sum(amount_kobo) FROM wallet_ledger), 0)
          )"
     )))
@@ -323,10 +325,19 @@ pub async fn analytics(st: &AppState, tenant: &str, h: &HeaderMap, what: &str, r
               GROUP BY 1, 2 ORDER BY 3 DESC"
         ),
         "plans" => format!(
-            "SELECT p.name, count(*) AS sold, sum(o.amount_kobo) AS revenue_kobo
-               FROM orders o JOIN plans p ON p.id = o.plan_id
+            "SELECT p.name, count(*) AS sold, sum(o.amount_kobo) AS revenue_kobo, st.name AS site
+               FROM orders o JOIN plans p ON p.id = o.plan_id JOIN sites st ON st.id = o.site_id
               WHERE o.purpose = 'plan' AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}'{so_o}
-              GROUP BY 1 ORDER BY 3 DESC"
+              GROUP BY 1, 4 ORDER BY 3 DESC"
+        ),
+        "sites" => format!(
+            "SELECT st.name AS site, st.slug AS site_slug,
+                    (SELECT sum(o.amount_kobo) FROM orders o WHERE o.site_id = st.id AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}') AS revenue_kobo,
+                    (SELECT count(*) FROM orders o WHERE o.site_id = st.id AND o.status IN ('paid','provisioned') AND o.paid_at > now() - interval '{interval}') AS orders_paid,
+                    (SELECT count(*) FROM accounts a WHERE a.registered_site_id = st.id AND a.created_at > now() - interval '{interval}') AS new_members,
+                    (SELECT count(*) FROM sessions s WHERE s.site_id = st.id AND s.ended_at IS NULL AND s.last_update_at > now() - interval '5 minutes') AS online_now,
+                    (SELECT COALESCE(sum(s.bytes_in + s.bytes_out),0) FROM sessions s WHERE s.site_id = st.id AND s.started_at > now() - interval '{interval}') AS bytes_total
+               FROM sites st WHERE st.status = 'active' ORDER BY 2 DESC"
         ),
         _ => return Err(AppError::NotFound),
     };
@@ -342,9 +353,13 @@ pub async fn customers(st: &AppState, tenant: &str, h: &HeaderMap, q: Option<&st
     let v: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
            SELECT a.id, a.phone, a.display_name, a.status::text AS status, a.created_at, a.last_login_at,
+                  rs.name AS registered_site, rs.slug AS registered_site_slug,
                   COALESCE((SELECT sum(amount_kobo) FROM wallet_ledger w WHERE w.account_id = a.id), 0) AS balance_kobo,
-                  (SELECT count(*) FROM entitlements e WHERE e.account_id = a.id AND e.status IN ('pending','active')) AS live_plans
-             FROM accounts a WHERE a.phone ILIKE $1 OR COALESCE(a.display_name, '') ILIKE $1
+                  (SELECT count(*) FROM entitlements e WHERE e.account_id = a.id AND e.status IN ('pending','active')) AS live_plans,
+                  (SELECT st.name FROM sessions s2 JOIN entitlements e2 ON e2.id = s2.entitlement_id JOIN sites st ON st.id = s2.site_id WHERE e2.account_id = a.id ORDER BY s2.started_at DESC LIMIT 1) AS last_connected_site,
+                  (SELECT s2.started_at FROM sessions s2 JOIN entitlements e2 ON e2.id = s2.entitlement_id WHERE e2.account_id = a.id ORDER BY s2.started_at DESC LIMIT 1) AS last_connected_at
+             FROM accounts a LEFT JOIN sites rs ON rs.id = a.registered_site_id
+             WHERE a.phone ILIKE $1 OR COALESCE(a.display_name, '') ILIKE $1
             ORDER BY a.created_at DESC LIMIT $2 OFFSET $3) t",
     )
     .bind(pat)
@@ -361,7 +376,7 @@ pub async fn customer_detail(st: &AppState, tenant: &str, h: &HeaderMap, id: Uui
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let acct = json_of(
         &mut tx,
-        &format!("SELECT id, phone, display_name, email, status::text AS status, created_at, last_login_at, failed_logins FROM accounts WHERE id = '{id}'"),
+        &format!("SELECT a.id, a.phone, a.display_name, a.email, a.status::text AS status, a.created_at, a.last_login_at, a.failed_logins, rs.name AS registered_site, rs.slug AS registered_site_slug FROM accounts a LEFT JOIN sites rs ON rs.id = a.registered_site_id WHERE a.id = '{id}'"),
     )
     .await?;
     if acct.as_array().is_none_or(|x| x.is_empty()) {
@@ -378,9 +393,9 @@ pub async fn customer_detail(st: &AppState, tenant: &str, h: &HeaderMap, id: Uui
     let sessions = json_of(
         &mut tx,
         &format!(
-            "SELECT s.id, s.started_at, s.ended_at, s.end_reason::text AS end_reason, s.bytes_in, s.bytes_out, s.active_seconds, s.ip::text AS ip, s.ssid,
+            "SELECT s.id, s.started_at, s.ended_at, s.end_reason::text AS end_reason, s.bytes_in, s.bytes_out, s.active_seconds, s.ip::text AS ip, s.ssid, st.name AS site, st.slug AS site_slug,
                 d.mac::text AS mac, d.os_family, d.device_class, d.hostname
-           FROM sessions s JOIN entitlements e ON e.id = s.entitlement_id JOIN devices d ON d.id = s.device_id
+           FROM sessions s JOIN entitlements e ON e.id = s.entitlement_id JOIN devices d ON d.id = s.device_id JOIN sites st ON st.id = s.site_id
           WHERE e.account_id = '{id}' ORDER BY s.started_at DESC LIMIT 100"
         ),
     )
@@ -713,7 +728,11 @@ pub async fn audit_list(
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let v: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
-           SELECT l.seq, l.ts, l.actor_kind, l.actor_id, u.email AS actor_email, l.action, l.entity, l.entity_id, l.ip::text AS ip, l.detail
+           SELECT l.seq, l.ts, l.actor_kind, l.actor_id, u.email AS actor_email, l.action, l.entity, l.entity_id, l.ip::text AS ip, l.detail,
+                  COALESCE((SELECT st.name FROM sessions x JOIN sites st ON st.id = x.site_id WHERE x.id::text = l.entity_id),
+                           (SELECT st.name FROM orders x JOIN sites st ON st.id = x.site_id WHERE x.id::text = l.entity_id),
+                           (SELECT st.name FROM accounts x JOIN sites st ON st.id = x.registered_site_id WHERE x.id::text = l.entity_id),
+                           l.detail->>'site') AS site
              FROM audit_log l LEFT JOIN admin_users u ON u.id::text = l.actor_id
             WHERE ($1::text IS NULL OR l.action LIKE $1 || '%') AND ($2::bigint IS NULL OR l.seq < $2) AND ($4::text IS NULL OR l.actor_id = $4)
             ORDER BY l.seq DESC LIMIT $3) t",
@@ -749,7 +768,11 @@ pub async fn audit_csv(st: &AppState, tenant: &str, h: &HeaderMap, from_seq: Opt
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let rows = sqlx::query(
         "SELECT seq, ts::text AS ts, actor_kind, COALESCE(actor_id,'') AS actor_id, action, COALESCE(entity,'') AS entity, COALESCE(entity_id,'') AS entity_id,
-                COALESCE(ip::text,'') AS ip, detail::text AS detail, hash
+                COALESCE(ip::text,'') AS ip, detail::text AS detail, hash,
+                COALESCE((SELECT st.name FROM sessions x JOIN sites st ON st.id = x.site_id WHERE x.id::text = entity_id),
+                         (SELECT st.name FROM orders x JOIN sites st ON st.id = x.site_id WHERE x.id::text = entity_id),
+                         (SELECT st.name FROM accounts x JOIN sites st ON st.id = x.registered_site_id WHERE x.id::text = entity_id),
+                         detail->>'site','') AS site
            FROM audit_log WHERE seq >= $1 ORDER BY seq LIMIT 50000",
     )
     .bind(from_seq.unwrap_or(0))
@@ -757,9 +780,9 @@ pub async fn audit_csv(st: &AppState, tenant: &str, h: &HeaderMap, from_seq: Opt
     .await?;
     audit(&mut tx, a.tenant, "admin", Some(&a.actor()), "audit.exported", None, json!({ "rows": rows.len() })).await?;
     tx.commit().await?;
-    let mut out = String::from("seq,ts,actor_kind,actor_id,action,entity,entity_id,ip,detail,hash\n");
+    let mut out = String::from("seq,ts,actor_kind,actor_id,action,entity,entity_id,ip,site,detail,hash\n");
     for r in &rows {
-        let cols: Vec<String> = ["ts", "actor_kind", "actor_id", "action", "entity", "entity_id", "ip", "detail", "hash"]
+        let cols: Vec<String> = ["ts", "actor_kind", "actor_id", "action", "entity", "entity_id", "ip", "site", "detail", "hash"]
             .iter()
             .map(|c| csv_field(&r.try_get::<String, _>(*c).unwrap_or_default()))
             .collect();

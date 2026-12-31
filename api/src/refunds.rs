@@ -115,7 +115,7 @@ pub async fn list_orders(
     let so = crate::admin::site_clause(&mut tx, site, "o.site_id").await?;
     let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
-           SELECT o.id, o.reference, s.name AS site, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
+           SELECT o.id, o.reference, s.name AS site, s.slug AS site_slug, o.status::text AS status, o.purpose, o.paid_with, o.amount_kobo, o.phone, o.created_at, o.paid_at,
                   COALESCE(p.name, 'Wallet top-up') AS plan,
                   (SELECT r.status FROM refunds r WHERE r.order_id = o.id ORDER BY r.created_at DESC LIMIT 1) AS refund_status
              FROM orders o LEFT JOIN plans p ON p.id = o.plan_id LEFT JOIN sites s ON s.id = o.site_id
@@ -143,8 +143,8 @@ pub async fn list(st: &AppState, tenant: &str, h: &HeaderMap, status: Option<&st
     let mut tx = tenant_tx(&st.pool, a.tenant).await?;
     let v: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(t), '[]'::jsonb) FROM (
-           SELECT r.id, r.order_id, o.reference, o.phone, o.purpose, o.paid_with, r.amount_kobo, r.status, r.requested_by, r.reason, r.method, r.note, r.created_at, r.decided_at
-             FROM refunds r JOIN orders o ON o.id = r.order_id
+           SELECT r.id, r.order_id, o.reference, o.phone, o.purpose, o.paid_with, s.name AS site, r.amount_kobo, r.status, r.requested_by, r.reason, r.method, r.note, r.created_at, r.decided_at
+             FROM refunds r JOIN orders o ON o.id = r.order_id JOIN sites s ON s.id = o.site_id
             WHERE $1::text IS NULL OR r.status = $1 ORDER BY r.created_at DESC LIMIT 200) t",
     )
     .bind(status)

@@ -52,6 +52,18 @@ pub async fn audit(
     Ok(())
 }
 
+/// Record the site a member first bought or connected at, the first time they
+/// touch one. Set-once: later sites never overwrite it. Call inside the same
+/// transaction as the order/ticket that proves the visit.
+pub async fn note_registered_site(conn: &mut PgConnection, account_id: Uuid, site_id: Uuid) -> Result<()> {
+    sqlx::query("UPDATE accounts SET registered_site_id = $2 WHERE id = $1 AND registered_site_id IS NULL")
+        .bind(account_id)
+        .bind(site_id)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 /// Everything the storefront needs to show and sell a plan.
 pub struct PlanRow {
     pub id: Uuid,

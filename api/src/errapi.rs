@@ -46,7 +46,7 @@ fn check(f: &Filter) -> Result<()> {
 
 const LIST_SQL: &str = "
     SELECT e.id, e.ts, e.source, e.severity, e.code, e.message, e.hint, e.fingerprint, e.request_id, e.resolved_at,
-           s.name AS site, e.details,
+           s.name AS site, s.slug AS site_slug, e.details,
            (SELECT count(*) FROM error_events g WHERE g.fingerprint = e.fingerprint AND g.ts > now() - interval '7 days') AS same_7d
       FROM error_events e LEFT JOIN sites s ON s.id = e.site_id
      WHERE ($1::text IS NULL OR e.source = $1) AND ($2::text IS NULL OR e.severity = $2)

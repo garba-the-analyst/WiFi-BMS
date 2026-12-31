@@ -24,8 +24,7 @@
         <div><label for="dl">Devices at once</label><input id="dl" v-model.number="form.devices" type="number" min="1" max="20" required /></div>
         <div><label for="sc">Device swap cooldown (hours)</label><input id="sc" v-model.number="form.cooldownH" type="number" min="0" step="1" /></div>
         <div v-if="form.kind !== 'data'"><label for="aw">Ends if the device stays away (hours)</label><input id="aw" v-model="form.away" type="number" min="0" step="0.25" placeholder="auto" /><small>Auto: 1 hour for passes under a day of connected time, never for day, week and month passes. 0 = never.</small></div>
-        <div><label for="bd">Download speed (MBps)</label><input id="bd" v-model.number="form.down" type="number" min="0" step="0.1" required /></div>
-        <div><label for="bu">Upload speed (MBps)</label><input id="bu" v-model.number="form.up" type="number" min="0" step="0.1" required /></div>
+        <p class="muted small" style="margin:0">No speed cap: plans are limited only by time and/or data, never by bandwidth.</p>
       </div>
       <div><label for="ds">Description (shown to customers, optional)</label><input id="ds" v-model="form.description" maxlength="200" /></div>
       <div>
@@ -90,8 +89,8 @@ function soldAt(p) {
 function edit(p) {
   formError.value = ''; info.value = ''
   form.value = p
-    ? { id: p.id, name: p.name, kind: p.kind, price: p.price_kobo / 100, dur: toUnit(p.active_seconds || 3600), gb: p.data_bytes ? +(p.data_bytes / 1024 ** 3).toFixed(2) : 1, valid: toUnit(p.valid_seconds), devices: p.device_limit, cooldownH: p.swap_cooldown_s / 3600, away: p.abandon_after_s ? +(p.abandon_after_s / 3600).toFixed(2) : 0, down: p.down_kbps ? p.down_kbps / 8000 : 2, up: p.up_kbps ? p.up_kbps / 8000 : 2, description: p.description || '', everywhere: !(p.sites && p.sites.length), picked: picks(p) }
-    : { id: null, name: '', kind: 'time', price: 200, dur: { count: 1, unit: 'day' }, gb: 5, valid: { count: 1, unit: 'day' }, devices: 1, cooldownH: 24, away: '', down: 2, up: 2, description: '', everywhere: true, picked: picks(null) }
+    ? { id: p.id, name: p.name, kind: p.kind, price: p.price_kobo / 100, dur: toUnit(p.active_seconds || 3600), gb: p.data_bytes ? +(p.data_bytes / 1024 ** 3).toFixed(2) : 1, valid: toUnit(p.valid_seconds), devices: p.device_limit, cooldownH: p.swap_cooldown_s / 3600, away: p.abandon_after_s ? +(p.abandon_after_s / 3600).toFixed(2) : 0, description: p.description || '', everywhere: !(p.sites && p.sites.length), picked: picks(p) }
+    : { id: null, name: '', kind: 'time', price: 200, dur: { count: 1, unit: 'day' }, gb: 5, valid: { count: 1, unit: 'day' }, devices: 1, cooldownH: 24, away: '', description: '', everywhere: true, picked: picks(null) }
 }
 const plural = (d) => `${d.count} ${d.unit}${d.count === 1 ? '' : 's'}`
 const preview = computed(() => {
@@ -107,8 +106,6 @@ async function save() {
     duration: f.kind !== 'data' ? f.dur : undefined, data_bytes: f.kind !== 'time' ? Math.round(f.gb * 1024 ** 3) : undefined,
     valid_for: f.valid, device_limit: f.devices, swap_cooldown_s: Math.round(f.cooldownH * 3600),
     abandon_after_seconds: f.away === '' || f.away == null ? undefined : Math.round(f.away * 3600),
-    down_kbps: f.down === '' || f.down == null ? undefined : Math.round(f.down * 8000),
-    up_kbps: f.up === '' || f.up == null ? undefined : Math.round(f.up * 8000),
   }
   try {
     const r = await admin.savePlan(f.id, body)

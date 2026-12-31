@@ -187,4 +187,20 @@ BEGIN
     RAISE NOTICE 'PASS 7: device bindings';
 END $$;
 
+-- ---------------- Test 8: registered site (migration 0016) ----------------
+-- The account used above (created in earlier tests) gains the site of its
+-- earliest activity. The column exists, is nullable, and the backfill in
+-- 0016 must have picked a site only when activity exists.
+DO $$
+BEGIN
+    ASSERT EXISTS (SELECT 1 FROM information_schema.columns
+                    WHERE table_name = 'accounts' AND column_name = 'registered_site_id'),
+        'accounts.registered_site_id must exist';
+    ASSERT NOT EXISTS (SELECT 1 FROM accounts a
+                        WHERE a.registered_site_id IS NOT NULL
+                          AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.id = a.registered_site_id)),
+        'registered_site_id must reference a real site';
+    RAISE NOTICE 'PASS 8: registered site column';
+END $$;
+
 \echo 'ALL SCHEMA TESTS PASSED'
